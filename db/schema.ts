@@ -35,15 +35,24 @@ export const people = pgTable(
   ]
 );
 
-export const bankAccounts = pgTable('bank_accounts', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  name: text('name').notNull(),
-  institution: text('institution'),
-  initialBalanceCents: integer('initial_balance_cents').notNull().default(0),
-  archived: boolean('archived').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
-});
+export const bankAccounts = pgTable(
+  'bank_accounts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    name: text('name').notNull(),
+    institution: text('institution'),
+    initialBalanceCents: integer('initial_balance_cents').notNull().default(0),
+    archived: boolean('archived').notNull().default(false),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('bank_accounts_single_default_idx')
+      .on(table.isDefault)
+      .where(sql`${table.isDefault} = true`),
+  ]
+);
 
 export const expenses = pgTable(
   'expenses',

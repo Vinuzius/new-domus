@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { resolveDefaultPersonId } from '@/lib/domain/people';
-import { createBankAccountService } from '@/lib/services/bank-accounts';
+import {
+  createBankAccountService,
+  type BankAccountRepository,
+} from '@/lib/services/bank-accounts';
 import { createCategoryService } from '@/lib/services/categories';
 import { ServiceError } from '@/lib/services/errors';
 import { createExpenseService } from '@/lib/services/expenses';
@@ -14,6 +17,8 @@ const PERSON_3 = '22222222-2222-4222-8222-222222222223';
 const PERSON_MISSING = '22222222-2222-4222-8222-222222222299';
 const ACC_ACTIVE = '33333333-3333-4333-8333-333333333331';
 const ACC_ARCHIVED = '33333333-3333-4333-8333-333333333332';
+const ACC_SECOND = '33333333-3333-4333-8333-333333333333';
+const ACC_MISSING = '33333333-3333-4333-8333-333333333399';
 const EXP_1 = '44444444-4444-4444-8444-444444444441';
 
 function createInMemoryPersonRepo(
@@ -261,26 +266,91 @@ describe('Regras de integridade referencial e domínio', () => {
     expect(resolveDefaultPersonId([])).toBe('');
   });
 
-  it('permite arquivar e reativar conta bancária sem afetar despesas', async () => {
-    let archivedState = false;
-    const service = createBankAccountService({
+  it('permite arquivar e reativar conta bancária sem afetar despesas e gerencia conta padrão', async () => {
+    const store = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        institution: string | null;
+        initialBalanceCents: number;
+        archived: boolean;
+        isDefault: boolean;
+        expenseCount: number;
+      }
+    >([
+      [
+        ACC_ACTIVE,
+        {
+          id: ACC_ACTIVE,
+          name: 'Conta Principal',
+          institution: 'Banco X',
+          initialBalanceCents: 100000,
+          archived: false,
+          isDefault: false,
+          expenseCount: 3,
+        },
+      ],
+      [
+        ACC_SECOND,
+        {
+          id: ACC_SECOND,
+          name: 'Conta Secundária',
+          institution: 'Banco Y',
+          initialBalanceCents: 50000,
+          archived: false,
+          isDefault: false,
+          expenseCount: 0,
+        },
+      ],
+      [
+        ACC_ARCHIVED,
+        {
+          id: ACC_ARCHIVED,
+          name: 'Conta Antiga',
+          institution: null,
+          initialBalanceCents: 0,
+          archived: true,
+          isDefault: false,
+          expenseCount: 1,
+        },
+      ],
+    ]);
+
+    const repo: BankAccountRepository = {
       async listWithUsage() {
-        return [];
+        return Array.from(store.values()).map((acc) => ({
+          ...acc,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }));
       },
       async findById(id) {
-        return id === ACC_ACTIVE
-          ? { id: ACC_ACTIVE, name: 'Conta Principal', archived: archivedState }
+        const found = store.get(id);
+        return found
+          ? {
+              id: found.id,
+              name: found.name,
+              archived: found.archived,
+              isDefault: found.isDefault,
+            }
           : null;
       },
-      async countLinkedExpenses() {
-        return 3;
+      async countLinkedExpenses(id) {
+        return store.get(id)?.expenseCount ?? 0;
       },
       async insert(data) {
-        return {
-          id: ACC_ACTIVE,
+        const id = '33333333-3333-4333-8333-333333333388';
+        const created = {
+          id,
           ...data,
           archived: false,
+          isDefault: false,
           expenseCount: 0,
+        };
+        store.set(id, created);
+        return {
+          ...created,
           createdAt: new Date(),
           updatedAt: new Date(),
         };
@@ -289,20 +359,83 @@ describe('Regras de integridade referencial e domínio', () => {
         return null;
       },
       async setArchived(id, archived) {
-        archivedState = archived;
+        const found = store.get(id);
+        if (!found) return null;
+        found.archived = archived;
+        if (archived) {
+          found.isDefault = false;
+        }
         return {
-          id,
-          name: 'Conta Principal',
-          institution: 'Banco X',
-          initialBalanceCents: 100000,
-          archived,
-          expenseCount: 3,
+          ...found,
           createdAt: new Date(),
           updatedAt: new Date(),
         };
       },
-    });
+      async setDefault(id, isDefault) {
+        const target = store.get(id);
+        if (!target) return null;
+        if (isDefault && target.archived) {
+          throw new ServiceError(
+            'VALIDATION',
+            'Não é possível definir uma conta bancária arquivada como padrão.',
+            400
+          );
+        }
+        if (isDefault) {
+          for (const item of store.values()) {
+            item.isDefault = false;
+          }
+        }
+        target.isDefault = isDefault;
+        return {
+          ...target,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+      },
+    };
 
+    const service = createBankAccountService(repo);
+
+    // 1. Marcar conta principal como padrão
+    const firstDefault = await service.setDefault(ACC_ACTIVE, { isDefault: true });
+    expect(firstDefault.isDefault).toBe(true);
+    expect(store.get(ACC_ACTIVE)?.isDefault).toBe(true);
+
+    // 2. Marcar segunda conta como padrão desmarca automaticamente a primeira
+    const secondDefault = await service.setDefault(ACC_SECOND, { isDefault: true });
+    expect(secondDefault.isDefault).toBe(true);
+    expect(store.get(ACC_ACTIVE)?.isDefault).toBe(false);
+    expect(store.get(ACC_SECOND)?.isDefault).toBe(true);
+
+    // 3. Arquivar conta padrão limpa isDefault automaticamente sem afetar despesas
+    const archivedSecond = await service.setArchived(ACC_SECOND, true);
+    expect(archivedSecond.archived).toBe(true);
+    expect(archivedSecond.isDefault).toBe(false);
+
+    // 4. Rejeita marcar conta arquivada como padrão
+    await expect(
+      service.setDefault(ACC_ARCHIVED, { isDefault: true })
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    // 5. Desmarcar conta padrão deixa o sistema sem conta padrão (opcional)
+    await service.setDefault(ACC_ACTIVE, { isDefault: true });
+    const unchecked = await service.setDefault(ACC_ACTIVE, { isDefault: false });
+    expect(unchecked.isDefault).toBe(false);
+    expect(Array.from(store.values()).some((a) => a.isDefault)).toBe(false);
+
+    // 6. Rejeita conta inexistente e payloads inválidos
+    await expect(
+      service.setDefault(ACC_MISSING, { isDefault: true })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    await expect(
+      service.setDefault('id-invalido', { isDefault: true })
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+    await expect(
+      service.setDefault(ACC_ACTIVE, { isDefault: 'sim' })
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    // 7. Arquivar e reativar conta principal preserva contagem de despesas
     const archived = await service.setArchived(ACC_ACTIVE, true);
     expect(archived.archived).toBe(true);
     expect(archived.expenseCount).toBe(3);

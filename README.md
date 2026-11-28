@@ -26,7 +26,7 @@ Aplicação web pessoal em **pt-BR** para organização financeira doméstica, c
 - **Pesquisa e filtros (`/despesas`):** pesquisa parcial por descrição (case-insensitive com debounce), seletores de **Data inicial** e **Data final** com calendário em português (`DD/MM/AAAA`), botão **Usar ciclo atual**, filtros combináveis por categoria, responsável e conta bancária, ordenação por data/valor, limpeza de filtros e total dos resultados filtrados.
 - CRUD de **Categorias**, com bloqueio de exclusão quando houver despesas vinculadas.
 - CRUD de **Pessoas / Responsáveis**, com bloqueio de exclusão quando houver despesas vinculadas e seleção de **responsável padrão** (`is_default`, único no banco via índice único parcial) para pré-seleção automática ao registrar novas despesas.
-- CRUD de **Contas Bancárias**, com instituição opcional, saldo inicial informativo em centavos inteiros e opção de **arquivamento / reativação**.
+- CRUD de **Contas Bancárias**, com instituição opcional, saldo inicial informativo em centavos inteiros, opção de **arquivamento / reativação** e seleção opcional de **conta padrão** (`is_default`, única entre contas ativas) para pré-seleção em novas despesas.
 - CRUD de **Despesas**, exigindo categoria e responsável, permitindo conta bancária opcional, gravando valores em centavos inteiros (`BRL`) e utilizando entrada no padrão brasileiro **`DD/MM/AAAA`** convertida com validação real de calendário para `DATE` (`YYYY-MM-DD`) sem deslocamento de fuso horário.
 
 ---

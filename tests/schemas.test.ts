@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bankAccountDefaultSchema,
   bankAccountFormSchema,
   categorySchema,
   expenseFormSchema,
@@ -32,6 +33,17 @@ describe('Schemas de validação Zod da v0', () => {
       initialBalance: 'valor-errado',
     });
     expect(invalid.success).toBe(false);
+
+    expect(bankAccountDefaultSchema.parse({ isDefault: true })).toEqual({
+      isDefault: true,
+    });
+    expect(bankAccountDefaultSchema.parse({ isDefault: false })).toEqual({
+      isDefault: false,
+    });
+    expect(bankAccountDefaultSchema.safeParse({ isDefault: 'sim' }).success).toBe(
+      false
+    );
+    expect(bankAccountDefaultSchema.safeParse({}).success).toBe(false);
   });
 
   it('valida despesa exigindo categoria e pessoa e permitindo conta opcional', () => {

@@ -85,7 +85,7 @@ describe('Validação, máscara e conversão de datas civis (DD/MM/AAAA e YYYY-M
     expect(isValidCivilDateBR('28/02/2026')).toBe(true);
   });
 
-  it('aplica máscara progressiva DD/MM/AAAA na digitação', () => {
+  it('aplica máscara progressiva DD/MM/AAAA na digitação e preserva segmentos em edições parciais', () => {
     expect(maskCivilDateBRInput('')).toBe('');
     expect(maskCivilDateBRInput('2')).toBe('2');
     expect(maskCivilDateBRInput('26')).toBe('26');
@@ -93,6 +93,12 @@ describe('Validação, máscara e conversão de datas civis (DD/MM/AAAA e YYYY-M
     expect(maskCivilDateBRInput('2611')).toBe('26/11');
     expect(maskCivilDateBRInput('26112026')).toBe('26/11/2026');
     expect(maskCivilDateBRInput('26/11/202699abc')).toBe('26/11/2026');
+
+    expect(maskCivilDateBRInput('1/11/2026')).toBe('1/11/2026');
+    expect(maskCivilDateBRInput('26/5/2026')).toBe('26/5/2026');
+    expect(maskCivilDateBRInput('/11/2026')).toBe('/11/2026');
+    expect(maskCivilDateBRInput('26/11/')).toBe('26/11/');
+    expect(maskCivilDateBRInput('1a/1b/2026c')).toBe('1/1/2026');
   });
 
   it('calcula intervalo mensal, navegação entre meses e rótulo pt-BR sem conversão UTC', () => {

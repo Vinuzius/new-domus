@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -16,12 +16,15 @@ import {
 import { apiMutate } from '@/lib/api/client';
 import {
   formatCivilDateBR,
-  getTodayCivilDateBR,
-  maskCivilDateBRInput,
-  parseCivilDateBRToISO,
+  getTodayCivilDate,
+  isValidCivilDate,
   type FinancialCyclePeriod,
 } from '@/lib/domain/dates';
-import { formatCentsToBRL, formatCentsToInput } from '@/lib/domain/money';
+import {
+  formatCentsToBRL,
+  formatCentsToInput,
+  parseMaskCurrencyInput,
+} from '@/lib/domain/money';
 import { resolveDefaultPersonId } from '@/lib/domain/people';
 import { expenseFormSchema, type ExpenseSortOption } from '@/lib/domain/schemas';
 import { DatePickerInput } from './date-picker-input';
@@ -84,6 +87,13 @@ function buildQueryParams(filters: ExpenseFilterState): string {
   return params.toString();
 }
 
+function resolveDefaultBankAccountId(accounts: SelectOptionItem[]): string {
+  const defaultActive = accounts.find(
+    (account) => Boolean(account.isDefault) && !account.archived
+  );
+  return defaultActive?.id ?? '';
+}
+
 export function ExpensesClient({
   initialExpenses,
   initialFilteredTotalCents,
@@ -123,15 +133,36 @@ export function ExpensesClient({
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
+  const [formSessionId, setFormSessionId] = useState(0);
   const [editing, setEditing] = useState<ExpenseRowItem | null>(null);
   const [description, setDescription] = useState('');
-  const [amount, setAmount] = useState('');
+  const [amountCents, setAmountCents] = useState<number | null>(null);
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
   const [date, setDate] = useState('');
+  const [dateTextError, setDateTextError] = useState<string | null>(null);
   const [categoryId, setCategoryId] = useState('');
   const [personId, setPersonId] = useState('');
   const [bankAccountId, setBankAccountId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const amountDisplay =
+    amountCents === null ? '' : formatCentsToInput(amountCents);
+
+  function moveAmountCaretToEnd() {
+    const input = amountInputRef.current;
+    if (!input) return;
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }
+
+  useLayoutEffect(() => {
+    if (!formOpen) return;
+    const input = amountInputRef.current;
+    if (!input || document.activeElement !== input) return;
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }, [formOpen, amountDisplay]);
 
   const [deleting, setDeleting] = useState<ExpenseRowItem | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -257,22 +288,26 @@ export function ExpensesClient({
   }
 
   function openCreate() {
+    setFormSessionId((prev) => prev + 1);
     setEditing(null);
     setDescription('');
-    setAmount('');
-    setDate(getTodayCivilDateBR());
+    setAmountCents(null);
+    setDate(getTodayCivilDate());
+    setDateTextError(null);
     setCategoryId(categories[0]?.id ?? '');
     setPersonId(resolveDefaultPersonId(people));
-    setBankAccountId('');
+    setBankAccountId(resolveDefaultBankAccountId(bankAccounts));
     setFormError(null);
     setFormOpen(true);
   }
 
   function openEdit(expense: ExpenseRowItem) {
+    setFormSessionId((prev) => prev + 1);
     setEditing(expense);
     setDescription(expense.description);
-    setAmount(formatCentsToInput(expense.amountCents));
-    setDate(formatCivilDateBR(expense.date));
+    setAmountCents(expense.amountCents);
+    setDate(expense.date);
+    setDateTextError(null);
     setCategoryId(expense.categoryId);
     setPersonId(expense.personId);
     setBankAccountId(expense.bankAccountId ?? '');
@@ -284,16 +319,23 @@ export function ExpensesClient({
     event.preventDefault();
     setFormError(null);
 
-    const isoDate = parseCivilDateBRToISO(date);
-    if (!isoDate) {
+    if (dateTextError) {
+      setFormError(dateTextError);
+      return;
+    }
+
+    if (!isValidCivilDate(date)) {
       setFormError('Informe uma data válida no padrão DD/MM/AAAA.');
       return;
     }
 
+    const amountInputValue =
+      amountCents === null ? '' : formatCentsToInput(amountCents);
+
     const parsed = expenseFormSchema.safeParse({
       description,
-      amount,
-      date: isoDate,
+      amount: amountInputValue,
+      date,
       categoryId,
       personId,
       bankAccountId: bankAccountId || null,
@@ -307,8 +349,8 @@ export function ExpensesClient({
     setSaving(true);
     const payload = {
       description: description.trim(),
-      amount: amount.trim(),
-      date: isoDate,
+      amount: amountInputValue,
+      date,
       categoryId,
       personId,
       bankAccountId: bankAccountId || null,
@@ -847,37 +889,40 @@ export function ExpensesClient({
                 Valor (R$)
               </label>
               <input
+                ref={amountInputRef}
                 id="expense-amount"
                 type="text"
-                inputMode="decimal"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="Ex.: 149,90"
+                inputMode="numeric"
+                autoComplete="off"
+                value={amountDisplay}
+                onFocus={moveAmountCaretToEnd}
+                onClick={moveAmountCaretToEnd}
+                onChange={(e) => {
+                  const next = parseMaskCurrencyInput(e.target.value, amountCents);
+                  setAmountCents(next.cents);
+                  requestAnimationFrame(moveAmountCaretToEnd);
+                }}
+                placeholder="0,00"
                 disabled={saving}
                 className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
               />
             </div>
 
-            <div>
-              <label
-                htmlFor="expense-date"
-                className="block text-sm font-medium text-slate-800"
-              >
-                Data (DD/MM/AAAA)
-              </label>
-              <input
-                id="expense-date"
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
-                maxLength={10}
-                value={date}
-                onChange={(e) => setDate(maskCivilDateBRInput(e.target.value))}
-                placeholder="DD/MM/AAAA"
-                disabled={saving}
-                className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
-              />
-            </div>
+            <DatePickerInput
+              key={`${editing?.id ?? 'new-expense'}-${formSessionId}`}
+              id="expense-date"
+              label="Data (DD/MM/AAAA)"
+              value={date}
+              onChange={(iso) => {
+                setDate(iso);
+                setDateTextError(null);
+              }}
+              onTextValidityChange={setDateTextError}
+              clearable={false}
+              variant="form"
+              popoverAlign="right"
+              disabled={saving}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

@@ -79,6 +79,14 @@ export function isValidCivilDateBR(value: string): boolean {
  * Aplica máscara progressiva DD/MM/AAAA durante a digitação ou colagem.
  */
 export function maskCivilDateBRInput(raw: string): string {
+  const slashParts = raw.split('/');
+  if (slashParts.length === 3) {
+    const day = slashParts[0].replace(/\D/g, '').slice(0, 2);
+    const month = slashParts[1].replace(/\D/g, '').slice(0, 2);
+    const year = slashParts[2].replace(/\D/g, '').slice(0, 4);
+    return `${day}/${month}/${year}`;
+  }
+
   const digits = raw.replace(/\D/g, '').slice(0, 8);
   if (digits.length <= 2) {
     return digits;

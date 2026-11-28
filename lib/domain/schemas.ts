@@ -39,6 +39,12 @@ export const personDefaultSchema = z.object({
   }),
 });
 
+export const bankAccountDefaultSchema = z.object({
+  isDefault: z.boolean({
+    error: 'Informe se a conta deve ser marcada como conta padrão.',
+  }),
+});
+
 export const bankAccountFormSchema = z.object({
   name: z
     .string()

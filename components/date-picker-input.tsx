@@ -20,12 +20,17 @@ interface DatePickerInputProps {
   value: string;
   onChange: (isoDate: string) => void;
   onInvalidInput?: (message: string | null) => void;
+  onTextValidityChange?: (message: string | null) => void;
   minDate?: string;
   maxDate?: string;
   placeholder?: string;
   disabled?: boolean;
+  clearable?: boolean;
+  variant?: 'filter' | 'form';
+  popoverAlign?: 'left' | 'right';
 }
 
+const BR_COMPLETE_DATE_REGEX = /^\d{2}\/\d{2}\/\d{4}$/;
 const CALENDAR_START_MONTH = new Date(2000, 0, 1);
 const CALENDAR_END_MONTH = new Date(2050, 11, 31);
 
@@ -35,10 +40,14 @@ export function DatePickerInput({
   value,
   onChange,
   onInvalidInput,
+  onTextValidityChange,
   minDate,
   maxDate,
   placeholder = 'DD/MM/AAAA',
   disabled = false,
+  clearable = true,
+  variant = 'filter',
+  popoverAlign = 'left',
 }: DatePickerInputProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -77,6 +86,7 @@ export function DatePickerInput({
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        event.stopPropagation();
         setOpen(false);
       }
     }
@@ -116,26 +126,31 @@ export function DatePickerInput({
 
     if (masked.length === 0) {
       onInvalidInput?.(null);
+      onTextValidityChange?.(null);
       if (value !== '') {
         onChange('');
       }
       return;
     }
 
-    if (masked.length < 10) {
+    if (!BR_COMPLETE_DATE_REGEX.test(masked)) {
       onInvalidInput?.(null);
+      onTextValidityChange?.(`${label} incompleta. Informe DD/MM/AAAA.`);
       return;
     }
 
     const iso = parseCivilDateBRToISO(masked);
     if (!iso) {
-      onInvalidInput?.(`${label} inválida. Use o formato DD/MM/AAAA.`);
+      const msg = `${label} inválida. Use o formato DD/MM/AAAA.`;
+      onInvalidInput?.(msg);
+      onTextValidityChange?.(msg);
       return;
     }
 
     const boundaryError = validateBoundaries(iso);
     if (boundaryError) {
       onInvalidInput?.(boundaryError);
+      onTextValidityChange?.(boundaryError);
       return;
     }
 
@@ -144,14 +159,28 @@ export function DatePickerInput({
       setVisibleMonth(local);
     }
     onInvalidInput?.(null);
+    onTextValidityChange?.(null);
     onChange(iso);
   }
 
   function handleBlur() {
-    if (textValue.length > 0 && textValue.length < 10) {
-      onInvalidInput?.(
-        `${label} incompleta. Informe DD/MM/AAAA ou limpe o campo.`
-      );
+    if (textValue.length === 0) {
+      return;
+    }
+
+    if (!BR_COMPLETE_DATE_REGEX.test(textValue)) {
+      const msg = clearable
+        ? `${label} incompleta. Informe DD/MM/AAAA ou limpe o campo.`
+        : `${label} incompleta. Informe DD/MM/AAAA.`;
+      onInvalidInput?.(msg);
+      onTextValidityChange?.(msg);
+      return;
+    }
+
+    if (!parseCivilDateBRToISO(textValue)) {
+      const msg = `${label} inválida. Use o formato DD/MM/AAAA.`;
+      onInvalidInput?.(msg);
+      onTextValidityChange?.(msg);
     }
   }
 
@@ -163,12 +192,14 @@ export function DatePickerInput({
     const boundaryError = validateBoundaries(iso);
     if (boundaryError) {
       onInvalidInput?.(boundaryError);
+      onTextValidityChange?.(boundaryError);
       return;
     }
 
     setTextValue(formatCivilDateBR(iso));
     setVisibleMonth(day);
     onInvalidInput?.(null);
+    onTextValidityChange?.(null);
     onChange(iso);
     setOpen(false);
   }
@@ -176,6 +207,7 @@ export function DatePickerInput({
   function handleClear() {
     setTextValue('');
     onInvalidInput?.(null);
+    onTextValidityChange?.(null);
     onChange('');
     setOpen(false);
   }
@@ -192,13 +224,30 @@ export function DatePickerInput({
     setOpen((prev) => !prev);
   }
 
+  const showClearButton = Boolean(clearable && textValue && !disabled);
+  const labelClass =
+    variant === 'form'
+      ? 'block text-sm font-medium text-slate-800'
+      : 'block text-xs font-medium text-slate-600';
+  const inputWrapperClass =
+    variant === 'form'
+      ? 'relative mt-1.5 flex items-center'
+      : 'relative mt-1 flex items-center';
+  const inputClass = `block ${
+    variant === 'form' ? 'min-h-[42px]' : 'min-h-[40px]'
+  } w-full rounded-lg border border-slate-300 bg-white py-1.5 ${
+    showClearButton ? 'pr-8' : 'pr-3'
+  } pl-10 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none disabled:bg-slate-50`;
+  const popoverPositionClass =
+    popoverAlign === 'right' ? 'left-0 sm:left-auto sm:right-0' : 'left-0';
+
   return (
     <div ref={containerRef} className="relative">
-      <label htmlFor={id} className="block text-xs font-medium text-slate-600">
+      <label htmlFor={id} className={labelClass}>
         {label}
       </label>
 
-      <div className="relative mt-1 flex items-center">
+      <div className={inputWrapperClass}>
         <button
           type="button"
           onClick={handleOpenCalendar}
@@ -232,10 +281,10 @@ export function DatePickerInput({
           onChange={(e) => handleTextChange(e.target.value)}
           onBlur={handleBlur}
           placeholder={placeholder}
-          className="block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-8 pl-10 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
+          className={inputClass}
         />
 
-        {textValue && !disabled ? (
+        {showClearButton ? (
           <button
             type="button"
             onClick={handleClear}
@@ -252,7 +301,7 @@ export function DatePickerInput({
           id={`${id}-calendar-popover`}
           role="dialog"
           aria-label={`Calendário de ${label}`}
-          className="absolute left-0 z-40 mt-2 w-auto max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-3 shadow-lg [--rdp-accent-color:#0f172a] [--rdp-accent-background-color:#f1f5f9] [--rdp-day-height:36px] [--rdp-day-width:36px] [--rdp-day_button-height:34px] [--rdp-day_button-width:34px] [--rdp-nav-height:36px] [--rdp-nav_button-height:32px] [--rdp-nav_button-width:32px]"
+          className={`absolute ${popoverPositionClass} z-40 mt-2 w-auto max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-3 shadow-lg [--rdp-accent-color:#0f172a] [--rdp-accent-background-color:#f1f5f9] [--rdp-day-height:36px] [--rdp-day-width:36px] [--rdp-day_button-height:34px] [--rdp-day_button-width:34px] [--rdp-nav-height:36px] [--rdp-nav_button-height:32px] [--rdp-nav_button-width:32px]`}
         >
           <DayPicker
             mode="single"

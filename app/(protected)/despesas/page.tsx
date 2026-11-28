@@ -131,6 +131,7 @@ export default async function DespesasPage({ searchParams }: DespesasPageProps) 
         id: a.id,
         name: a.name,
         archived: a.archived,
+        isDefault: a.isDefault,
       })),
       currentCycle,
     };

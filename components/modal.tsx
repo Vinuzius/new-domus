@@ -30,7 +30,7 @@ export function Modal({ open, onClose, title, description, children }: ModalProp
     <AnimatePresence>
       {open ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="domus-modal-title"
@@ -50,7 +50,7 @@ export function Modal({ open, onClose, title, description, children }: ModalProp
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 6, scale: 0.98 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-10 w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
+            className="relative z-10 my-auto w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
           >
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
               <div>

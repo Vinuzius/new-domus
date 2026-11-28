@@ -10,6 +10,8 @@ const brlInputFormatter = new Intl.NumberFormat('pt-BR', {
   maximumFractionDigits: 2,
 });
 
+export const MAX_AMOUNT_CENTS = 999_999_999;
+
 export function formatCentsToBRL(cents: number): string {
   if (!Number.isFinite(cents)) {
     return brlFormatter.format(0);
@@ -22,6 +24,56 @@ export function formatCentsToInput(cents: number): string {
     return '0,00';
   }
   return brlInputFormatter.format(Math.trunc(cents) / 100);
+}
+
+/**
+ * Aplica máscara monetária da direita para a esquerda em dígitos digitados ou colados.
+ * Os dois últimos dígitos são sempre os centavos (ex.: "2" -> "0,02", "11822" -> "118,22").
+ */
+export function parseMaskCurrencyInput(
+  raw: string,
+  previousCents: number | null = null
+): { cents: number | null; formatted: string } {
+  if (typeof raw !== 'string') {
+    return previousCents !== null
+      ? { cents: previousCents, formatted: formatCentsToInput(previousCents) }
+      : { cents: null, formatted: '' };
+  }
+
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 0) {
+    return { cents: null, formatted: '' };
+  }
+
+  if (previousCents === 0 && digits === '00' && raw.trim().length < 4) {
+    return { cents: null, formatted: '' };
+  }
+
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isSafeInteger(parsed)) {
+    if (previousCents !== null) {
+      return { cents: previousCents, formatted: formatCentsToInput(previousCents) };
+    }
+    return { cents: null, formatted: '' };
+  }
+
+  if (parsed > MAX_AMOUNT_CENTS) {
+    if (previousCents !== null) {
+      return { cents: previousCents, formatted: formatCentsToInput(previousCents) };
+    }
+
+    let truncated = digits;
+    while (truncated.length > 0 && Number.parseInt(truncated, 10) > MAX_AMOUNT_CENTS) {
+      truncated = truncated.slice(0, -1);
+    }
+    if (!truncated) {
+      return { cents: null, formatted: '' };
+    }
+    const clampedCents = Number.parseInt(truncated, 10);
+    return { cents: clampedCents, formatted: formatCentsToInput(clampedCents) };
+  }
+
+  return { cents: parsed, formatted: formatCentsToInput(parsed) };
 }
 
 /**
@@ -115,7 +167,7 @@ export function parseBRLInputToCents(raw: string): number | null {
   }
 
   const total = reais * 100 + centavos;
-  if (!Number.isSafeInteger(total) || total > 999_999_999) {
+  if (!Number.isSafeInteger(total) || total > MAX_AMOUNT_CENTS) {
     return null;
   }
 

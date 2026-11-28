@@ -19,6 +19,7 @@ export default async function ContasPage() {
       institution: item.institution,
       initialBalanceCents: item.initialBalanceCents,
       archived: item.archived,
+      isDefault: item.isDefault,
       expenseCount: item.expenseCount,
     }));
   } catch (error) {

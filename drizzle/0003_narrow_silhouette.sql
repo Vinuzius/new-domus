@@ -1,0 +1,2 @@
+ALTER TABLE "bank_accounts" ADD COLUMN "is_default" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "bank_accounts_single_default_idx" ON "bank_accounts" USING btree ("is_default") WHERE "bank_accounts"."is_default" = true;
