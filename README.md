@@ -46,13 +46,60 @@ Copie `.env.example` para `.env.local` (não versione segredos):
 
 | Variável | Obrigatória | Descrição |
 | --- | --- | --- |
-| `DATABASE_URL` | Sim | String de conexão PostgreSQL do Supabase (use o **Transaction Pooler** em produção serverless). |
+| `DATABASE_URL` | Sim | String de conexão PostgreSQL do Supabase pelo **Session Pooler (porta 5432)**. Não use o Transaction Pooler (6543). Veja "Conexão com o banco" abaixo. |
 | `APP_ACCESS_PASSWORD` | Sim | Senha compartilhada para login na aplicação. Validada apenas no servidor. |
 | `APP_SESSION_SECRET` | Sim em produção | Segredo usado para assinar o cookie de sessão com HMAC-SHA256 (**obrigatório ter no mínimo 32 caracteres em produção**). |
 
 > Nunca adicione o prefixo `NEXT_PUBLIC_` a nenhuma dessas variáveis.
 
 ---
+
+## Conexão com o banco (Supabase)
+
+A aplicação roda em funções serverless na Vercel, e cada instância abre a sua própria conexão com o banco. Por isso a conexão passa pelo pooler do Supabase (Supavisor).
+
+**Use sempre o Session Pooler, na porta `5432`:**
+
+```
+postgresql://postgres.<project-ref>:<SENHA>@aws-0-sa-east-1.pooler.supabase.com:5432/postgres
+```
+
+**Por que não o Transaction Pooler (porta `6543`)?**
+Com esta aplicação e o driver `postgres.js`, o modo transação provocou travamentos intermitentes: páginas ficavam carregando até o timeout de 300 s da Vercel, sem nenhuma consulta ativa no banco. O mesmo código, o mesmo banco e as mesmas consultas funcionam normalmente no modo sessão. O problema foi reproduzido também localmente (`pnpm build && pnpm start`).
+
+**Por que não a conexão direta?**
+No plano gratuito o Supabase oferece a conexão direta apenas por IPv6, e a Vercel sai por IPv4.
+
+**Pontos de atenção:**
+- No modo sessão, cada conexão ocupa uma vaga no pooler até fechar. Para o uso pessoal atual há folga. Se aparecer erro como "max clients reached", reduza o `idle_timeout` em `db/index.ts` ou ajuste o tamanho do pool em Supabase > Database > Settings > Connection pooling.
+- A região da função na Vercel deve ser a mesma do banco (hoje São Paulo, `gru1` / `sa-east-1`).
+- Ao trocar a senha do banco, atualize a `DATABASE_URL` na Vercel (ambiente Production) e faça um redeploy.
+- Migrations (`pnpm db:migrate`) devem ser aplicadas com a mesma `DATABASE_URL` e sempre **antes** de publicar o código que depende delas.
+
+---
+
+## Conexão com o banco (Supabase)
+
+A aplicação roda em funções serverless na Vercel, e cada instância abre a sua própria conexão com o banco. Por isso a conexão passa pelo pooler do Supabase (Supavisor).
+
+**Use sempre o Session Pooler, na porta `5432`:**
+
+```
+postgresql://postgres.<project-ref>:<SENHA>@aws-0-sa-east-1.pooler.supabase.com:5432/postgres
+```
+
+**Por que não o Transaction Pooler (porta `6543`)?**
+Com esta aplicação e o driver `postgres.js`, o modo transação provocou travamentos intermitentes: páginas ficavam carregando até o timeout de 300 s da Vercel, sem nenhuma consulta ativa no banco. O mesmo código, o mesmo banco e as mesmas consultas funcionam normalmente no modo sessão. O problema foi reproduzido também localmente (`pnpm build && pnpm start`).
+
+**Por que não a conexão direta?**
+No plano gratuito o Supabase oferece a conexão direta apenas por IPv6, e a Vercel sai por IPv4.
+
+**Pontos de atenção:**
+- No modo sessão, cada conexão ocupa uma vaga no pooler até fechar. Para o uso pessoal atual há folga. Se aparecer erro como "max clients reached", reduza o `idle_timeout` em `db/index.ts` ou ajuste o tamanho do pool em Supabase > Database > Settings > Connection pooling.
+- A região da função na Vercel deve ser a mesma do banco (hoje São Paulo, `gru1` / `sa-east-1`).
+- Ao trocar a senha do banco, atualize a `DATABASE_URL` na Vercel (ambiente Production) e faça um redeploy.
+- Migrations (`pnpm db:migrate`) devem ser aplicadas com a mesma `DATABASE_URL` e sempre **antes** de publicar o código que depende delas.
+
 
 ## Configuração e execução local
 
