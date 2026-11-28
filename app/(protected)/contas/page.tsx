@@ -21,6 +21,7 @@ export default async function ContasPage() {
       archived: item.archived,
       isDefault: item.isDefault,
       expenseCount: item.expenseCount,
+      recurringCount: item.recurringCount ?? 0,
     }));
   } catch (error) {
     errorMessage =

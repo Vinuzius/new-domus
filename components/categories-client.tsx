@@ -12,6 +12,20 @@ export interface CategoryItem {
   id: string;
   name: string;
   expenseCount: number;
+  recurringCount: number;
+}
+
+function formatCategoryUsage(expenseCount: number, recurringCount: number): string {
+  const parts: string[] = [];
+  if (expenseCount > 0) {
+    parts.push(`${expenseCount} ${expenseCount === 1 ? 'despesa' : 'despesas'}`);
+  }
+  if (recurringCount > 0) {
+    parts.push(
+      `${recurringCount} ${recurringCount === 1 ? 'recorrente' : 'recorrentes'}`
+    );
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Sem vínculos';
 }
 
 interface CategoriesClientProps {
@@ -167,13 +181,7 @@ export function CategoriesClient({ initialCategories }: CategoriesClientProps) {
                     {category.name}
                   </td>
                   <td className="px-5 py-3.5 text-slate-600 tabular-nums">
-                    {category.expenseCount === 0
-                      ? 'Sem despesas vinculadas'
-                      : `${category.expenseCount} ${
-                          category.expenseCount === 1
-                            ? 'despesa vinculada'
-                            : 'despesas vinculadas'
-                        }`}
+                    {formatCategoryUsage(category.expenseCount, category.recurringCount)}
                   </td>
                   <td className="px-5 py-3.5">
                     <div className="flex items-center justify-end gap-2">
@@ -262,15 +270,14 @@ export function CategoriesClient({ initialCategories }: CategoriesClientProps) {
       >
         {deleting ? (
           <div className="space-y-4">
-            {deleting.expenseCount > 0 ? (
+            {deleting.expenseCount + deleting.recurringCount > 0 ? (
               <p className="text-sm leading-relaxed text-slate-700">
                 A categoria <strong>{deleting.name}</strong> possui{' '}
-                <strong>{deleting.expenseCount}</strong>{' '}
-                {deleting.expenseCount === 1
-                  ? 'despesa vinculada'
-                  : 'despesas vinculadas'}
-                . Para evitar despesas órfãs, reclassifique ou exclua essas despesas antes
-                de remover esta categoria.
+                <strong>
+                  {formatCategoryUsage(deleting.expenseCount, deleting.recurringCount)}
+                </strong>{' '}
+                vinculados. Reclassifique ou exclua esses vínculos antes de remover esta
+                categoria.
               </p>
             ) : (
               <p className="text-sm leading-relaxed text-slate-700">
@@ -286,9 +293,11 @@ export function CategoriesClient({ initialCategories }: CategoriesClientProps) {
                 disabled={deleteBusy}
                 className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
               >
-                {deleting.expenseCount > 0 ? 'Entendi' : 'Cancelar'}
+                {deleting.expenseCount + deleting.recurringCount > 0
+                  ? 'Entendi'
+                  : 'Cancelar'}
               </button>
-              {deleting.expenseCount === 0 ? (
+              {deleting.expenseCount + deleting.recurringCount === 0 ? (
                 <button
                   type="button"
                   onClick={handleConfirmDelete}

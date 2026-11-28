@@ -1,6 +1,6 @@
-import { asc, count, eq } from 'drizzle-orm';
+import { asc, count, eq, isNotNull } from 'drizzle-orm';
 import { getDb } from '@/db';
-import { bankAccounts, expenses } from '@/db/schema';
+import { bankAccounts, expenses, recurringExpenses } from '@/db/schema';
 import {
   bankAccountDefaultSchema,
   bankAccountInputSchema,
@@ -16,6 +16,7 @@ export interface BankAccountWithUsage {
   archived: boolean;
   isDefault: boolean;
   expenseCount: number;
+  recurringCount?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -42,26 +43,49 @@ export interface BankAccountRepository {
 const drizzleBankAccountRepo: BankAccountRepository = {
   async listWithUsage() {
     const db = getDb();
-    const rows = await db
-      .select({
-        id: bankAccounts.id,
-        name: bankAccounts.name,
-        institution: bankAccounts.institution,
-        initialBalanceCents: bankAccounts.initialBalanceCents,
-        archived: bankAccounts.archived,
-        isDefault: bankAccounts.isDefault,
-        createdAt: bankAccounts.createdAt,
-        updatedAt: bankAccounts.updatedAt,
-        expenseCount: count(expenses.id),
-      })
-      .from(bankAccounts)
-      .leftJoin(expenses, eq(expenses.bankAccountId, bankAccounts.id))
-      .groupBy(bankAccounts.id)
-      .orderBy(asc(bankAccounts.archived), asc(bankAccounts.name));
+    const [accountRows, expenseCounts, recurringCounts] = await Promise.all([
+      db
+        .select({
+          id: bankAccounts.id,
+          name: bankAccounts.name,
+          institution: bankAccounts.institution,
+          initialBalanceCents: bankAccounts.initialBalanceCents,
+          archived: bankAccounts.archived,
+          isDefault: bankAccounts.isDefault,
+          createdAt: bankAccounts.createdAt,
+          updatedAt: bankAccounts.updatedAt,
+        })
+        .from(bankAccounts)
+        .orderBy(asc(bankAccounts.archived), asc(bankAccounts.name)),
+      db
+        .select({
+          bankAccountId: expenses.bankAccountId,
+          total: count(expenses.id),
+        })
+        .from(expenses)
+        .where(isNotNull(expenses.bankAccountId))
+        .groupBy(expenses.bankAccountId),
+      db
+        .select({
+          bankAccountId: recurringExpenses.bankAccountId,
+          total: count(recurringExpenses.id),
+        })
+        .from(recurringExpenses)
+        .where(isNotNull(recurringExpenses.bankAccountId))
+        .groupBy(recurringExpenses.bankAccountId),
+    ]);
 
-    return rows.map((row) => ({
+    const expenseMap = new Map(
+      expenseCounts.map((row) => [row.bankAccountId, Number(row.total ?? 0)])
+    );
+    const recurringMap = new Map(
+      recurringCounts.map((row) => [row.bankAccountId, Number(row.total ?? 0)])
+    );
+
+    return accountRows.map((row) => ({
       ...row,
-      expenseCount: Number(row.expenseCount ?? 0),
+      expenseCount: expenseMap.get(row.id) ?? 0,
+      recurringCount: recurringMap.get(row.id) ?? 0,
     }));
   },
 

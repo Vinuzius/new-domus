@@ -17,6 +17,7 @@ export default async function CategoriasPage() {
       id: item.id,
       name: item.name,
       expenseCount: item.expenseCount,
+      recurringCount: item.recurringCount ?? 0,
     }));
   } catch (error) {
     errorMessage =

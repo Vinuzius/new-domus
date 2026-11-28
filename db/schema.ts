@@ -54,6 +54,49 @@ export const bankAccounts = pgTable(
   ]
 );
 
+export const recurringExpenses = pgTable(
+  'recurring_expenses',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    description: text('description').notNull(),
+    amountCents: integer('amount_cents').notNull(),
+    categoryId: uuid('category_id')
+      .notNull()
+      .references(() => categories.id, { onDelete: 'restrict', onUpdate: 'cascade' }),
+    personId: uuid('person_id')
+      .notNull()
+      .references(() => people.id, { onDelete: 'restrict', onUpdate: 'cascade' }),
+    bankAccountId: uuid('bank_account_id').references(() => bankAccounts.id, {
+      onDelete: 'restrict',
+      onUpdate: 'cascade',
+    }),
+    dayOfMonth: integer('day_of_month').notNull(),
+    startDate: date('start_date', { mode: 'string' }).notNull(),
+    endDate: date('end_date', { mode: 'string' }),
+    active: boolean('active').notNull().default(true),
+    lastGeneratedDate: date('last_generated_date', { mode: 'string' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('recurring_expenses_category_id_idx').on(table.categoryId),
+    index('recurring_expenses_person_id_idx').on(table.personId),
+    index('recurring_expenses_bank_account_id_idx').on(table.bankAccountId),
+    check(
+      'recurring_expenses_amount_positive_check',
+      sql`${table.amountCents} > 0`
+    ),
+    check(
+      'recurring_expenses_day_of_month_check',
+      sql`${table.dayOfMonth} >= 1 AND ${table.dayOfMonth} <= 31`
+    ),
+    check(
+      'recurring_expenses_end_date_check',
+      sql`${table.endDate} IS NULL OR ${table.endDate} >= ${table.startDate}`
+    ),
+  ]
+);
+
 export const expenses = pgTable(
   'expenses',
   {
@@ -71,6 +114,13 @@ export const expenses = pgTable(
       onDelete: 'restrict',
       onUpdate: 'cascade',
     }),
+    installmentGroupId: uuid('installment_group_id'),
+    installmentNumber: integer('installment_number'),
+    installmentCount: integer('installment_count'),
+    recurringExpenseId: uuid('recurring_expense_id').references(() => recurringExpenses.id, {
+      onDelete: 'set null',
+      onUpdate: 'cascade',
+    }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -79,18 +129,46 @@ export const expenses = pgTable(
     index('expenses_category_id_idx').on(table.categoryId),
     index('expenses_person_id_idx').on(table.personId),
     index('expenses_bank_account_id_idx').on(table.bankAccountId),
+    index('expenses_installment_group_id_idx').on(table.installmentGroupId),
+    index('expenses_recurring_expense_id_idx').on(table.recurringExpenseId),
+    uniqueIndex('expenses_recurring_unique_date_idx')
+      .on(table.recurringExpenseId, table.date)
+      .where(sql`${table.recurringExpenseId} IS NOT NULL`),
+    check(
+      'expenses_installments_check',
+      sql`(${table.installmentGroupId} IS NULL AND ${table.installmentNumber} IS NULL AND ${table.installmentCount} IS NULL) OR (${table.installmentGroupId} IS NOT NULL AND ${table.installmentNumber} IS NOT NULL AND ${table.installmentCount} IS NOT NULL AND ${table.installmentCount} >= 2 AND ${table.installmentCount} <= 60 AND ${table.installmentNumber} >= 1 AND ${table.installmentNumber} <= ${table.installmentCount})`
+    ),
   ]
 );
 
 export const categoriesRelations = relations(categories, ({ many }) => ({
   expenses: many(expenses),
+  recurringExpenses: many(recurringExpenses),
 }));
 
 export const peopleRelations = relations(people, ({ many }) => ({
   expenses: many(expenses),
+  recurringExpenses: many(recurringExpenses),
 }));
 
 export const bankAccountsRelations = relations(bankAccounts, ({ many }) => ({
+  expenses: many(expenses),
+  recurringExpenses: many(recurringExpenses),
+}));
+
+export const recurringExpensesRelations = relations(recurringExpenses, ({ one, many }) => ({
+  category: one(categories, {
+    fields: [recurringExpenses.categoryId],
+    references: [categories.id],
+  }),
+  person: one(people, {
+    fields: [recurringExpenses.personId],
+    references: [people.id],
+  }),
+  bankAccount: one(bankAccounts, {
+    fields: [recurringExpenses.bankAccountId],
+    references: [bankAccounts.id],
+  }),
   expenses: many(expenses),
 }));
 
@@ -106,6 +184,10 @@ export const expensesRelations = relations(expenses, ({ one }) => ({
   bankAccount: one(bankAccounts, {
     fields: [expenses.bankAccountId],
     references: [bankAccounts.id],
+  }),
+  recurringExpense: one(recurringExpenses, {
+    fields: [expenses.recurringExpenseId],
+    references: [recurringExpenses.id],
   }),
 }));
 
@@ -128,5 +210,6 @@ export const financialSettings = pgTable(
 export type CategoryRow = typeof categories.$inferSelect;
 export type PersonRow = typeof people.$inferSelect;
 export type BankAccountRow = typeof bankAccounts.$inferSelect;
+export type RecurringExpenseRow = typeof recurringExpenses.$inferSelect;
 export type ExpenseRow = typeof expenses.$inferSelect;
 export type FinancialSettingsRow = typeof financialSettings.$inferSelect;

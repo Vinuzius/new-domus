@@ -17,6 +17,20 @@ export interface BankAccountItem {
   archived: boolean;
   isDefault: boolean;
   expenseCount: number;
+  recurringCount: number;
+}
+
+function formatBankAccountUsage(expenseCount: number, recurringCount: number): string {
+  const parts: string[] = [];
+  if (expenseCount > 0) {
+    parts.push(`${expenseCount} ${expenseCount === 1 ? 'despesa' : 'despesas'}`);
+  }
+  if (recurringCount > 0) {
+    parts.push(
+      `${recurringCount} ${recurringCount === 1 ? 'recorrente' : 'recorrentes'}`
+    );
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Sem vínculos';
 }
 
 interface BankAccountsClientProps {
@@ -344,11 +358,7 @@ export function BankAccountsClient({ initialAccounts }: BankAccountsClientProps)
                         {account.institution ?? '—'}
                       </td>
                       <td className="px-5 py-3.5 text-slate-600 tabular-nums">
-                        {account.expenseCount === 0
-                          ? 'Sem vínculos'
-                          : `${account.expenseCount} ${
-                              account.expenseCount === 1 ? 'despesa' : 'despesas'
-                            }`}
+                        {formatBankAccountUsage(account.expenseCount, account.recurringCount)}
                       </td>
                       <td className="px-5 py-3.5 text-right font-mono text-slate-900 tabular-nums">
                         {formatCentsToBRL(account.initialBalanceCents)}
@@ -428,11 +438,7 @@ export function BankAccountsClient({ initialAccounts }: BankAccountsClientProps)
                       <p className="mt-1 text-xs text-slate-600">
                         {account.institution ?? 'Instituição não informada'}
                         <span aria-hidden="true"> · </span>
-                        {account.expenseCount === 0
-                          ? 'Sem vínculos'
-                          : `${account.expenseCount} ${
-                              account.expenseCount === 1 ? 'despesa' : 'despesas'
-                            }`}
+                        {formatBankAccountUsage(account.expenseCount, account.recurringCount)}
                       </p>
                     </div>
                     <p className="font-mono text-sm font-medium text-slate-900 tabular-nums">

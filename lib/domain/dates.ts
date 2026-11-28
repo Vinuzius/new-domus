@@ -365,3 +365,179 @@ export function shiftFinancialCycle(
   const nextAnchor = shiftYearMonth(anchorYearMonth, deltaCycles);
   return getFinancialCycleRange(nextAnchor, cycleStartDay);
 }
+
+export function getCurrentCycleEndDate(
+  cycleStartDay: number,
+  now: Date = new Date()
+): string {
+  return getCurrentFinancialCycle(cycleStartDay, now).endDate;
+}
+
+export function clampDayToMonth(year: number, month: number, targetDay: number): string {
+  const clampedMonth = Math.max(1, Math.min(12, Math.trunc(month)));
+  const lastDay = new Date(Date.UTC(year, clampedMonth, 0)).getUTCDate();
+  const safeDay = Math.max(1, Math.min(Math.trunc(targetDay), lastDay));
+  return `${String(year).padStart(4, '0')}-${String(clampedMonth).padStart(2, '0')}-${String(
+    safeDay
+  ).padStart(2, '0')}`;
+}
+
+export function buildInstallmentDates(firstDateISO: string, count: number): string[] {
+  if (!isValidCivilDate(firstDateISO)) {
+    throw new Error(`Data inicial de parcelamento inválida: ${firstDateISO}`);
+  }
+  if (!Number.isInteger(count) || count < 1) {
+    return [];
+  }
+
+  const [yearStr, monthStr, dayStr] = firstDateISO.trim().split('-');
+  const startYear = Number.parseInt(yearStr, 10);
+  const startMonth = Number.parseInt(monthStr, 10);
+  const originalDay = Number.parseInt(dayStr, 10);
+
+  const dates: string[] = [];
+  for (let offset = 0; offset < count; offset += 1) {
+    const totalMonths = startYear * 12 + (startMonth - 1) + offset;
+    const targetYear = Math.floor(totalMonths / 12);
+    const targetMonth = (totalMonths % 12) + 1;
+    dates.push(clampDayToMonth(targetYear, targetMonth, originalDay));
+  }
+
+  return dates;
+}
+
+export function listRecurringOccurrenceDates(params: {
+  startDate: string;
+  endDate: string | null;
+  dayOfMonth: number;
+  lastGeneratedDate: string | null;
+  upToDate: string;
+}): string[] {
+  const { startDate, endDate, dayOfMonth, lastGeneratedDate, upToDate } = params;
+
+  if (!isValidCivilDate(startDate) || !isValidCivilDate(upToDate)) {
+    return [];
+  }
+  if (endDate && !isValidCivilDate(endDate)) {
+    return [];
+  }
+  if (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31) {
+    return [];
+  }
+
+  const ceiling = endDate && endDate < upToDate ? endDate : upToDate;
+  if (startDate > ceiling) {
+    return [];
+  }
+
+  const [startYearStr, startMonthStr] = startDate.split('-');
+  const [ceilingYearStr, ceilingMonthStr] = ceiling.split('-');
+
+  let currentTotalMonths =
+    Number.parseInt(startYearStr, 10) * 12 + (Number.parseInt(startMonthStr, 10) - 1);
+  const endTotalMonths =
+    Number.parseInt(ceilingYearStr, 10) * 12 + (Number.parseInt(ceilingMonthStr, 10) - 1);
+
+  if (lastGeneratedDate && isValidCivilDate(lastGeneratedDate)) {
+    const [lastYearStr, lastMonthStr] = lastGeneratedDate.split('-');
+    const nextAfterLastTotalMonths =
+      Number.parseInt(lastYearStr, 10) * 12 +
+      (Number.parseInt(lastMonthStr, 10) - 1) +
+      1;
+    if (nextAfterLastTotalMonths > currentTotalMonths) {
+      currentTotalMonths = nextAfterLastTotalMonths;
+    }
+  }
+
+  const occurrences: string[] = [];
+  while (currentTotalMonths <= endTotalMonths) {
+    const year = Math.floor(currentTotalMonths / 12);
+    const month = (currentTotalMonths % 12) + 1;
+    const candidate = clampDayToMonth(year, month, dayOfMonth);
+
+    if (
+      candidate >= startDate &&
+      candidate <= ceiling &&
+      (!lastGeneratedDate || candidate > lastGeneratedDate)
+    ) {
+      occurrences.push(candidate);
+    }
+
+    currentTotalMonths += 1;
+  }
+
+  return occurrences;
+}
+
+export function getLastRecurringOccurrenceUpTo(
+  params: {
+    startDate: string;
+    endDate: string | null;
+    dayOfMonth: number;
+  },
+  upToDate: string
+): string | null {
+  const dates = listRecurringOccurrenceDates({
+    startDate: params.startDate,
+    endDate: params.endDate,
+    dayOfMonth: params.dayOfMonth,
+    lastGeneratedDate: null,
+    upToDate,
+  });
+
+  return dates.length > 0 ? dates[dates.length - 1] : null;
+}
+
+export function getNextRecurringOccurrenceDate(params: {
+  startDate: string;
+  endDate: string | null;
+  dayOfMonth: number;
+  active: boolean;
+  lastGeneratedDate: string | null;
+}): string | null {
+  const { startDate, endDate, dayOfMonth, active, lastGeneratedDate } = params;
+  if (!active || !isValidCivilDate(startDate)) {
+    return null;
+  }
+  if (endDate && !isValidCivilDate(endDate)) {
+    return null;
+  }
+  if (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31) {
+    return null;
+  }
+
+  const [startYearStr, startMonthStr] = startDate.split('-');
+  let currentTotalMonths =
+    Number.parseInt(startYearStr, 10) * 12 + (Number.parseInt(startMonthStr, 10) - 1);
+
+  if (lastGeneratedDate && isValidCivilDate(lastGeneratedDate)) {
+    const [lastYearStr, lastMonthStr] = lastGeneratedDate.split('-');
+    const nextAfterLastTotalMonths =
+      Number.parseInt(lastYearStr, 10) * 12 +
+      (Number.parseInt(lastMonthStr, 10) - 1) +
+      1;
+    if (nextAfterLastTotalMonths > currentTotalMonths) {
+      currentTotalMonths = nextAfterLastTotalMonths;
+    }
+  }
+
+  for (let i = 0; i < 240; i += 1) {
+    const year = Math.floor(currentTotalMonths / 12);
+    const month = (currentTotalMonths % 12) + 1;
+    if (year > 2100) {
+      return null;
+    }
+
+    const candidate = clampDayToMonth(year, month, dayOfMonth);
+    if (endDate && candidate > endDate) {
+      return null;
+    }
+    if (candidate >= startDate && (!lastGeneratedDate || candidate > lastGeneratedDate)) {
+      return candidate;
+    }
+
+    currentTotalMonths += 1;
+  }
+
+  return null;
+}

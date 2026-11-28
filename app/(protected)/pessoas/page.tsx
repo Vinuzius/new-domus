@@ -18,6 +18,7 @@ export default async function PessoasPage() {
       name: item.name,
       isDefault: item.isDefault,
       expenseCount: item.expenseCount,
+      recurringCount: item.recurringCount ?? 0,
     }));
   } catch (error) {
     errorMessage =

@@ -1,8 +1,13 @@
 import { DbErrorBanner } from '@/components/db-error-banner';
 import { MonthlySummaryView } from '@/components/monthly-summary-client';
 import { requirePageAuth } from '@/lib/auth/guard';
-import { getCurrentFinancialCycle, isValidYearMonth } from '@/lib/domain/dates';
+import {
+  getCurrentCycleEndDate,
+  getCurrentFinancialCycle,
+  isValidYearMonth,
+} from '@/lib/domain/dates';
 import { expenseService, type MonthlySummaryResult } from '@/lib/services/expenses';
+import { ensureRecurringExpenses } from '@/lib/services/recurring-expenses';
 import { settingsService } from '@/lib/services/settings';
 
 export const dynamic = 'force-dynamic';
@@ -31,6 +36,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     const settings = await settingsService.getFinancialSettings();
     const currentCycle = getCurrentFinancialCycle(settings.cycleStartDay);
     currentCycleAnchor = currentCycle.anchorYearMonth;
+
+    await ensureRecurringExpenses(getCurrentCycleEndDate(settings.cycleStartDay));
 
     const selectedAnchor =
       candidateAnchor && isValidYearMonth(candidateAnchor)

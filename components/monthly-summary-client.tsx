@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { ArrowRight, ChevronLeft, ChevronRight, ReceiptText } from 'lucide-react';
 import { formatCivilDateBR, shiftFinancialCycle } from '@/lib/domain/dates';
-import { formatCentsToBRL } from '@/lib/domain/money';
+import { formatCentsToBRL, formatExpenseDescription } from '@/lib/domain/money';
 import type { MonthlySummaryResult } from '@/lib/services/expenses';
 
 interface MonthlySummaryViewProps {
@@ -182,9 +182,17 @@ export function MonthlySummaryView({
                 </p>
                 <p
                   className="mt-2 truncate text-xs font-medium text-slate-700"
-                  title={summary.largestExpense.description}
+                  title={formatExpenseDescription(
+                    summary.largestExpense.description,
+                    summary.largestExpense.installmentNumber,
+                    summary.largestExpense.installmentCount
+                  )}
                 >
-                  {summary.largestExpense.description}
+                  {formatExpenseDescription(
+                    summary.largestExpense.description,
+                    summary.largestExpense.installmentNumber,
+                    summary.largestExpense.installmentCount
+                  )}
                 </p>
               </>
             ) : (
@@ -342,7 +350,11 @@ export function MonthlySummaryView({
                         {formatCivilDateBR(expense.date)}
                       </td>
                       <td className="px-5 py-3 font-medium text-slate-900">
-                        {expense.description}
+                        {formatExpenseDescription(
+                          expense.description,
+                          expense.installmentNumber,
+                          expense.installmentCount
+                        )}
                       </td>
                       <td className="px-5 py-3 text-slate-700">
                         {expense.categoryName}
@@ -366,7 +378,13 @@ export function MonthlySummaryView({
                   className="flex items-start justify-between gap-3 px-4 py-3.5"
                 >
                   <div className="min-w-0">
-                    <p className="font-medium text-slate-900">{expense.description}</p>
+                    <p className="font-medium text-slate-900">
+                      {formatExpenseDescription(
+                        expense.description,
+                        expense.installmentNumber,
+                        expense.installmentCount
+                      )}
+                    </p>
                     <p className="mt-1 text-xs text-slate-600">
                       <span className="font-mono tabular-nums">
                         {formatCivilDateBR(expense.date)}

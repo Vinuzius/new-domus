@@ -2,16 +2,21 @@ import { and, asc, count, desc, eq, gte, ilike, lte, sql, type SQL } from 'drizz
 import { getDb } from '@/db';
 import { bankAccounts, categories, expenses, people } from '@/db/schema';
 import {
+  buildInstallmentDates,
   formatCycleRangeLabel,
   formatYearMonthLabelPTBR,
   getFinancialCycleRange,
 } from '@/lib/domain/dates';
+import { buildInstallmentAmounts } from '@/lib/domain/money';
 import {
+  expenseDeleteScopeSchema,
   expenseFilterSchema,
   expenseInputSchema,
   financialSettingsSchema,
   idSchema,
+  installmentExpenseInputSchema,
   yearMonthSchema,
+  type ExpenseDeleteScope,
   type ExpenseInput,
   type ExpenseSortOption,
 } from '@/lib/domain/schemas';
@@ -29,6 +34,10 @@ export interface ExpenseListItem {
   bankAccountId: string | null;
   bankAccountName: string | null;
   bankAccountArchived: boolean;
+  installmentGroupId?: string | null;
+  installmentNumber?: number | null;
+  installmentCount?: number | null;
+  recurringExpenseId?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -54,6 +63,8 @@ export interface MonthlyLargestExpense {
   date: string;
   categoryName: string;
   personName: string;
+  installmentNumber?: number | null;
+  installmentCount?: number | null;
 }
 
 export interface MonthlySummaryRawData {
@@ -143,6 +154,12 @@ export interface NormalizedExpenseFilters {
   sort: ExpenseSortOption;
 }
 
+export interface InstallmentInsertRow extends ExpenseInput {
+  installmentGroupId: string;
+  installmentNumber: number;
+  installmentCount: number;
+}
+
 export interface ExpenseRepository {
   listAll(): Promise<ExpenseListItem[]>;
   listFiltered(filters: NormalizedExpenseFilters): Promise<ExpenseListItem[]>;
@@ -151,13 +168,23 @@ export interface ExpenseRepository {
     endDate: string,
     recentLimit: number
   ): Promise<MonthlySummaryRawData>;
-  findById(id: string): Promise<{ id: string; bankAccountId: string | null } | null>;
+  findById(id: string): Promise<{
+    id: string;
+    bankAccountId: string | null;
+    installmentGroupId?: string | null;
+    installmentNumber?: number | null;
+    installmentCount?: number | null;
+    recurringExpenseId?: string | null;
+  } | null>;
   categoryExists(id: string): Promise<boolean>;
   personExists(id: string): Promise<boolean>;
   findBankAccount(id: string): Promise<{ id: string; archived: boolean } | null>;
   insert(data: ExpenseInput): Promise<string>;
+  insertInstallments?(rows: InstallmentInsertRow[]): Promise<string[]>;
   update(id: string, data: ExpenseInput): Promise<boolean>;
   deleteById(id: string): Promise<boolean>;
+  deleteByGroupFrom?(groupId: string, fromInstallmentNumber: number): Promise<number>;
+  deleteByGroup?(groupId: string): Promise<number>;
 }
 
 function escapeIlikePattern(value: string): string {
@@ -167,14 +194,14 @@ function escapeIlikePattern(value: string): string {
 function getOrderByColumns(sort: ExpenseSortOption) {
   switch (sort) {
     case 'date_asc':
-      return [asc(expenses.date), asc(expenses.createdAt)];
+      return [asc(expenses.date), asc(expenses.installmentNumber), asc(expenses.createdAt)];
     case 'amount_desc':
       return [desc(expenses.amountCents), desc(expenses.date), desc(expenses.createdAt)];
     case 'amount_asc':
       return [asc(expenses.amountCents), desc(expenses.date), desc(expenses.createdAt)];
     case 'date_desc':
     default:
-      return [desc(expenses.date), desc(expenses.createdAt)];
+      return [desc(expenses.date), desc(expenses.installmentNumber), desc(expenses.createdAt)];
   }
 }
 
@@ -219,6 +246,10 @@ const drizzleExpenseRepo: ExpenseRepository = {
         bankAccountId: expenses.bankAccountId,
         bankAccountName: bankAccounts.name,
         bankAccountArchived: bankAccounts.archived,
+        installmentGroupId: expenses.installmentGroupId,
+        installmentNumber: expenses.installmentNumber,
+        installmentCount: expenses.installmentCount,
+        recurringExpenseId: expenses.recurringExpenseId,
         createdAt: expenses.createdAt,
         updatedAt: expenses.updatedAt,
       })
@@ -262,6 +293,8 @@ const drizzleExpenseRepo: ExpenseRepository = {
           date: expenses.date,
           categoryName: categories.name,
           personName: people.name,
+          installmentNumber: expenses.installmentNumber,
+          installmentCount: expenses.installmentCount,
         })
         .from(expenses)
         .innerJoin(categories, eq(expenses.categoryId, categories.id))
@@ -299,6 +332,10 @@ const drizzleExpenseRepo: ExpenseRepository = {
           bankAccountId: expenses.bankAccountId,
           bankAccountName: bankAccounts.name,
           bankAccountArchived: bankAccounts.archived,
+          installmentGroupId: expenses.installmentGroupId,
+          installmentNumber: expenses.installmentNumber,
+          installmentCount: expenses.installmentCount,
+          recurringExpenseId: expenses.recurringExpenseId,
           createdAt: expenses.createdAt,
           updatedAt: expenses.updatedAt,
         })
@@ -333,7 +370,14 @@ const drizzleExpenseRepo: ExpenseRepository = {
   async findById(id) {
     const db = getDb();
     const [row] = await db
-      .select({ id: expenses.id, bankAccountId: expenses.bankAccountId })
+      .select({
+        id: expenses.id,
+        bankAccountId: expenses.bankAccountId,
+        installmentGroupId: expenses.installmentGroupId,
+        installmentNumber: expenses.installmentNumber,
+        installmentCount: expenses.installmentCount,
+        recurringExpenseId: expenses.recurringExpenseId,
+      })
       .from(expenses)
       .where(eq(expenses.id, id))
       .limit(1);
@@ -386,6 +430,29 @@ const drizzleExpenseRepo: ExpenseRepository = {
     return created.id;
   },
 
+  async insertInstallments(rows) {
+    const db = getDb();
+    return await db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(expenses)
+        .values(
+          rows.map((row) => ({
+            description: row.description,
+            amountCents: row.amountCents,
+            date: row.date,
+            categoryId: row.categoryId,
+            personId: row.personId,
+            bankAccountId: row.bankAccountId ?? null,
+            installmentGroupId: row.installmentGroupId,
+            installmentNumber: row.installmentNumber,
+            installmentCount: row.installmentCount,
+          }))
+        )
+        .returning({ id: expenses.id });
+      return inserted.map((item) => item.id);
+    });
+  },
+
   async update(id, data) {
     const db = getDb();
     const updated = await db
@@ -412,11 +479,38 @@ const drizzleExpenseRepo: ExpenseRepository = {
       .returning({ id: expenses.id });
     return deleted.length > 0;
   },
+
+  async deleteByGroupFrom(groupId, fromInstallmentNumber) {
+    const db = getDb();
+    const deleted = await db
+      .delete(expenses)
+      .where(
+        and(
+          eq(expenses.installmentGroupId, groupId),
+          gte(expenses.installmentNumber, fromInstallmentNumber)
+        )
+      )
+      .returning({ id: expenses.id });
+    return deleted.length;
+  },
+
+  async deleteByGroup(groupId) {
+    const db = getDb();
+    const deleted = await db
+      .delete(expenses)
+      .where(eq(expenses.installmentGroupId, groupId))
+      .returning({ id: expenses.id });
+    return deleted.length;
+  },
 };
 
 export function createExpenseService(repo: ExpenseRepository = drizzleExpenseRepo) {
   async function validateRelationships(
-    data: ExpenseInput,
+    data: {
+      categoryId: string;
+      personId: string;
+      bankAccountId?: string | null;
+    },
     currentBankAccountId?: string | null
   ) {
     const [catOk, personOk] = await Promise.all([
@@ -571,6 +665,66 @@ export function createExpenseService(repo: ExpenseRepository = drizzleExpenseRep
       }
     },
 
+    async createInstallments(input: unknown): Promise<{
+      groupId: string;
+      ids: string[];
+      count: number;
+    }> {
+      const parsed = installmentExpenseInputSchema.safeParse(input);
+      if (!parsed.success) {
+        throw new ServiceError(
+          'VALIDATION',
+          parsed.error.issues[0]?.message ?? 'Dados inválidos para parcelamento.',
+          400
+        );
+      }
+
+      const split = buildInstallmentAmounts({
+        amountCents: parsed.data.amountCents,
+        amountMode: parsed.data.amountMode,
+        installmentCount: parsed.data.installmentCount,
+        startInstallment: parsed.data.startInstallment,
+      });
+
+      if (!split.ok) {
+        throw new ServiceError('VALIDATION', split.error, 400);
+      }
+
+      const dates = buildInstallmentDates(
+        parsed.data.firstDate,
+        split.amounts.length
+      );
+      const groupId = crypto.randomUUID();
+
+      const rows: InstallmentInsertRow[] = split.amounts.map((amountCents, index) => ({
+        description: parsed.data.description,
+        amountCents,
+        date: dates[index],
+        categoryId: parsed.data.categoryId,
+        personId: parsed.data.personId,
+        bankAccountId: parsed.data.bankAccountId ?? null,
+        installmentGroupId: groupId,
+        installmentNumber: parsed.data.startInstallment + index,
+        installmentCount: parsed.data.installmentCount,
+      }));
+
+      try {
+        await validateRelationships(parsed.data);
+        if (repo.insertInstallments) {
+          const ids = await repo.insertInstallments(rows);
+          return { groupId, ids, count: ids.length };
+        }
+        const ids: string[] = [];
+        for (const row of rows) {
+          ids.push(await repo.insert(row));
+        }
+        return { groupId, ids, count: ids.length };
+      } catch (error) {
+        console.error('Erro ao registrar parcelamento:', error);
+        throw translateDbError(error, 'Não foi possível registrar o parcelamento.');
+      }
+    },
+
     async update(idRaw: string, input: unknown): Promise<{ id: string }> {
       const idParsed = idSchema.safeParse(idRaw);
       if (!idParsed.success) {
@@ -606,10 +760,18 @@ export function createExpenseService(repo: ExpenseRepository = drizzleExpenseRep
       }
     },
 
-    async remove(idRaw: string): Promise<void> {
+    async remove(
+      idRaw: string,
+      scopeRaw: ExpenseDeleteScope = 'single'
+    ): Promise<{ deletedCount: number }> {
       const idParsed = idSchema.safeParse(idRaw);
       if (!idParsed.success) {
         throw new ServiceError('VALIDATION', 'Identificador de despesa inválido.', 400);
+      }
+
+      const scopeParsed = expenseDeleteScopeSchema.safeParse(scopeRaw);
+      if (!scopeParsed.success) {
+        throw new ServiceError('VALIDATION', 'Modo de exclusão inválido.', 400);
       }
 
       try {
@@ -618,10 +780,44 @@ export function createExpenseService(repo: ExpenseRepository = drizzleExpenseRep
           throw new ServiceError('NOT_FOUND', 'Despesa não encontrada.', 404);
         }
 
-        const ok = await repo.deleteById(idParsed.data);
-        if (!ok) {
+        const scope = scopeParsed.data;
+        if (
+          scope === 'single' ||
+          !existing.installmentGroupId ||
+          existing.installmentNumber === null ||
+          existing.installmentNumber === undefined
+        ) {
+          const ok = await repo.deleteById(idParsed.data);
+          if (!ok) {
+            throw new ServiceError('NOT_FOUND', 'Despesa não encontrada.', 404);
+          }
+          return { deletedCount: 1 };
+        }
+
+        if (scope === 'following') {
+          if (!repo.deleteByGroupFrom) {
+            const ok = await repo.deleteById(idParsed.data);
+            return { deletedCount: ok ? 1 : 0 };
+          }
+          const deletedCount = await repo.deleteByGroupFrom(
+            existing.installmentGroupId,
+            existing.installmentNumber
+          );
+          if (deletedCount === 0) {
+            throw new ServiceError('NOT_FOUND', 'Despesa não encontrada.', 404);
+          }
+          return { deletedCount };
+        }
+
+        if (!repo.deleteByGroup) {
+          const ok = await repo.deleteById(idParsed.data);
+          return { deletedCount: ok ? 1 : 0 };
+        }
+        const deletedCount = await repo.deleteByGroup(existing.installmentGroupId);
+        if (deletedCount === 0) {
           throw new ServiceError('NOT_FOUND', 'Despesa não encontrada.', 404);
         }
+        return { deletedCount };
       } catch (error) {
         console.error('Erro ao excluir despesa:', error);
         throw translateDbError(error, 'Não foi possível excluir a despesa.');

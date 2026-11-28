@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   ReceiptText,
+  Repeat,
   RotateCcw,
   Search,
   Trash2,
@@ -15,18 +16,30 @@ import {
 } from 'lucide-react';
 import { apiMutate } from '@/lib/api/client';
 import {
+  buildInstallmentDates,
   formatCivilDateBR,
   getTodayCivilDate,
   isValidCivilDate,
   type FinancialCyclePeriod,
 } from '@/lib/domain/dates';
 import {
+  buildInstallmentAmounts,
   formatCentsToBRL,
   formatCentsToInput,
+  formatExpenseDescription,
+  MAX_INSTALLMENT_COUNT,
+  MIN_INSTALLMENT_COUNT,
   parseMaskCurrencyInput,
+  type InstallmentAmountMode,
 } from '@/lib/domain/money';
 import { resolveDefaultPersonId } from '@/lib/domain/people';
-import { expenseFormSchema, type ExpenseSortOption } from '@/lib/domain/schemas';
+import {
+  expenseFormSchema,
+  installmentExpenseFormSchema,
+  recurringExpenseFormSchema,
+  type ExpenseDeleteScope,
+  type ExpenseSortOption,
+} from '@/lib/domain/schemas';
 import { DatePickerInput } from './date-picker-input';
 import { FeedbackBanner, type FeedbackState } from './feedback-banner';
 import { Modal } from './modal';
@@ -43,7 +56,13 @@ export interface ExpenseRowItem {
   bankAccountId: string | null;
   bankAccountName: string | null;
   bankAccountArchived: boolean;
+  installmentGroupId?: string | null;
+  installmentNumber?: number | null;
+  installmentCount?: number | null;
+  recurringExpenseId?: string | null;
 }
+
+type ExpenseEntryType = 'single' | 'installment' | 'recurring';
 
 export interface SelectOptionItem {
   id: string;
@@ -135,11 +154,17 @@ export function ExpensesClient({
   const [formOpen, setFormOpen] = useState(false);
   const [formSessionId, setFormSessionId] = useState(0);
   const [editing, setEditing] = useState<ExpenseRowItem | null>(null);
+  const [entryType, setEntryType] = useState<ExpenseEntryType>('single');
   const [description, setDescription] = useState('');
   const [amountCents, setAmountCents] = useState<number | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
   const [date, setDate] = useState('');
   const [dateTextError, setDateTextError] = useState<string | null>(null);
+  const [installmentCountInput, setInstallmentCountInput] = useState('2');
+  const [startInstallmentInput, setStartInstallmentInput] = useState('1');
+  const [amountMode, setAmountMode] = useState<InstallmentAmountMode>('installment');
+  const [recurringEndDate, setRecurringEndDate] = useState('');
+  const [recurringEndDateError, setRecurringEndDateError] = useState<string | null>(null);
   const [categoryId, setCategoryId] = useState('');
   const [personId, setPersonId] = useState('');
   const [bankAccountId, setBankAccountId] = useState('');
@@ -165,6 +190,7 @@ export function ExpensesClient({
   }, [formOpen, amountDisplay]);
 
   const [deleting, setDeleting] = useState<ExpenseRowItem | null>(null);
+  const [deleteScope, setDeleteScope] = useState<ExpenseDeleteScope>('single');
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   const missingDependencies = categories.length === 0 || people.length === 0;
@@ -290,10 +316,16 @@ export function ExpensesClient({
   function openCreate() {
     setFormSessionId((prev) => prev + 1);
     setEditing(null);
+    setEntryType('single');
     setDescription('');
     setAmountCents(null);
     setDate(getTodayCivilDate());
     setDateTextError(null);
+    setInstallmentCountInput('2');
+    setStartInstallmentInput('1');
+    setAmountMode('installment');
+    setRecurringEndDate('');
+    setRecurringEndDateError(null);
     setCategoryId(categories[0]?.id ?? '');
     setPersonId(resolveDefaultPersonId(people));
     setBankAccountId(resolveDefaultBankAccountId(bankAccounts));
@@ -304,15 +336,23 @@ export function ExpensesClient({
   function openEdit(expense: ExpenseRowItem) {
     setFormSessionId((prev) => prev + 1);
     setEditing(expense);
+    setEntryType('single');
     setDescription(expense.description);
     setAmountCents(expense.amountCents);
     setDate(expense.date);
     setDateTextError(null);
+    setRecurringEndDate('');
+    setRecurringEndDateError(null);
     setCategoryId(expense.categoryId);
     setPersonId(expense.personId);
     setBankAccountId(expense.bankAccountId ?? '');
     setFormError(null);
     setFormOpen(true);
+  }
+
+  function openDelete(expense: ExpenseRowItem) {
+    setDeleting(expense);
+    setDeleteScope('single');
   }
 
   async function handleSave(event: React.FormEvent<HTMLFormElement>) {
@@ -331,6 +371,136 @@ export function ExpensesClient({
 
     const amountInputValue =
       amountCents === null ? '' : formatCentsToInput(amountCents);
+
+    if (!editing && entryType === 'installment') {
+      const parsedCount = Number.parseInt(installmentCountInput, 10);
+      const parsedStart = Number.parseInt(startInstallmentInput, 10);
+
+      const parsed = installmentExpenseFormSchema.safeParse({
+        description,
+        amount: amountInputValue,
+        amountMode,
+        installmentCount: Number.isNaN(parsedCount) ? undefined : parsedCount,
+        startInstallment: Number.isNaN(parsedStart) ? undefined : parsedStart,
+        firstDate: date,
+        categoryId,
+        personId,
+        bankAccountId: bankAccountId || null,
+      });
+
+      if (!parsed.success) {
+        setFormError(
+          parsed.error.issues[0]?.message ?? 'Dados inválidos para parcelamento.'
+        );
+        return;
+      }
+
+      setSaving(true);
+      const result = await apiMutate<{ count: number }>(
+        '/api/expenses/installments',
+        'POST',
+        {
+          description: description.trim(),
+          amount: amountInputValue,
+          amountMode,
+          installmentCount: parsedCount,
+          startInstallment: parsedStart,
+          firstDate: date,
+          categoryId,
+          personId,
+          bankAccountId: bankAccountId || null,
+        }
+      );
+      setSaving(false);
+
+      if (!result.ok) {
+        if (result.unauthorized) {
+          router.replace('/login');
+          return;
+        }
+        setFormError(result.error);
+        return;
+      }
+
+      const count = result.data?.count ?? parsed.data.installmentCount;
+      setFormOpen(false);
+      setFeedback({
+        type: 'success',
+        message: `Parcelamento registrado com ${count} ${
+          count === 1 ? 'parcela' : 'parcelas'
+        }.`,
+      });
+      await executeFetch(filters, false);
+      router.refresh();
+      return;
+    }
+
+    if (!editing && entryType === 'recurring') {
+      if (recurringEndDateError) {
+        setFormError(recurringEndDateError);
+        return;
+      }
+
+      const parsed = recurringExpenseFormSchema.safeParse({
+        description,
+        amount: amountInputValue,
+        startDate: date,
+        endDate: recurringEndDate || null,
+        categoryId,
+        personId,
+        bankAccountId: bankAccountId || null,
+      });
+
+      if (!parsed.success) {
+        setFormError(
+          parsed.error.issues[0]?.message ??
+            'Dados inválidos para despesa recorrente.'
+        );
+        return;
+      }
+
+      setSaving(true);
+      const result = await apiMutate<{ generatedCount: number }>(
+        '/api/recurring-expenses',
+        'POST',
+        {
+          description: description.trim(),
+          amount: amountInputValue,
+          startDate: date,
+          endDate: recurringEndDate || null,
+          categoryId,
+          personId,
+          bankAccountId: bankAccountId || null,
+        }
+      );
+      setSaving(false);
+
+      if (!result.ok) {
+        if (result.unauthorized) {
+          router.replace('/login');
+          return;
+        }
+        setFormError(result.error);
+        return;
+      }
+
+      const generatedCount = result.data?.generatedCount ?? 0;
+      setFormOpen(false);
+      setFeedback({
+        type: 'success',
+        message:
+          generatedCount > 0
+            ? `Despesa recorrente criada com ${generatedCount} ${
+                generatedCount === 1
+                  ? 'ocorrência lançada'
+                  : 'ocorrências lançadas'
+              } até o ciclo atual.`
+            : 'Despesa recorrente cadastrada com sucesso.',
+      });
+      await executeFetch(filters, false);
+      router.refresh();
+      return;
+    }
 
     const parsed = expenseFormSchema.safeParse({
       description,
@@ -385,7 +555,11 @@ export function ExpensesClient({
   async function handleConfirmDelete() {
     if (!deleting || deleteBusy) return;
     setDeleteBusy(true);
-    const result = await apiMutate(`/api/expenses/${deleting.id}`, 'DELETE');
+    const query = deleting.installmentGroupId ? `?escopo=${deleteScope}` : '';
+    const result = await apiMutate<{ deletedCount?: number }>(
+      `/api/expenses/${deleting.id}${query}`,
+      'DELETE'
+    );
     setDeleteBusy(false);
 
     if (!result.ok) {
@@ -398,8 +572,15 @@ export function ExpensesClient({
       return;
     }
 
+    const deletedCount = result.data?.deletedCount ?? 1;
     setDeleting(null);
-    setFeedback({ type: 'success', message: 'Despesa excluída com sucesso.' });
+    setFeedback({
+      type: 'success',
+      message:
+        deletedCount > 1
+          ? `${deletedCount} parcelas excluídas com sucesso.`
+          : 'Despesa excluída com sucesso.',
+    });
     await executeFetch(filters, false);
     router.refresh();
   }
@@ -750,105 +931,157 @@ export function ExpensesClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {expenses.map((expense) => (
-                  <tr key={expense.id} className="transition-colors hover:bg-slate-50/70">
-                    <td className="px-5 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                      {formatCivilDateBR(expense.date)}
-                    </td>
-                    <td className="px-5 py-3.5 font-medium text-slate-900">
-                      {expense.description}
-                    </td>
-                    <td className="px-5 py-3.5 text-slate-700">{expense.categoryName}</td>
-                    <td className="px-5 py-3.5 text-slate-700">{expense.personName}</td>
-                    <td className="px-5 py-3.5 text-slate-600">
-                      {expense.bankAccountName ? (
-                        <span>
-                          {expense.bankAccountName}
-                          {expense.bankAccountArchived ? ' (arquivada)' : ''}
-                        </span>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td className="px-5 py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
-                      {formatCentsToBRL(expense.amountCents)}
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openEdit(expense)}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          <span>Editar</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleting(expense)}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:border-red-200 hover:bg-red-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Excluir</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {expenses.map((expense) => {
+                  const formattedDescription = formatExpenseDescription(
+                    expense.description,
+                    expense.installmentNumber,
+                    expense.installmentCount
+                  );
+                  const isInstallment =
+                    Boolean(expense.installmentGroupId) &&
+                    typeof expense.installmentNumber === 'number' &&
+                    typeof expense.installmentCount === 'number';
+                  const isRecurring = Boolean(expense.recurringExpenseId);
+
+                  return (
+                    <tr key={expense.id} className="transition-colors hover:bg-slate-50/70">
+                      <td className="px-5 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {formatCivilDateBR(expense.date)}
+                      </td>
+                      <td className="px-5 py-3.5 font-medium text-slate-900">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>{formattedDescription}</span>
+                          {isInstallment ? (
+                            <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums">
+                              {expense.installmentNumber}/{expense.installmentCount}
+                            </span>
+                          ) : null}
+                          {isRecurring ? (
+                            <span className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50/70 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
+                              <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
+                              <span>Recorrente</span>
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-700">{expense.categoryName}</td>
+                      <td className="px-5 py-3.5 text-slate-700">{expense.personName}</td>
+                      <td className="px-5 py-3.5 text-slate-600">
+                        {expense.bankAccountName ? (
+                          <span>
+                            {expense.bankAccountName}
+                            {expense.bankAccountArchived ? ' (arquivada)' : ''}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                        {formatCentsToBRL(expense.amountCents)}
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(expense)}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Editar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openDelete(expense)}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:border-red-200 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Excluir</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
 
           <ul className="divide-y divide-slate-100 md:hidden">
-            {expenses.map((expense) => (
-              <li key={expense.id} className="space-y-3 p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="font-medium text-slate-900">{expense.description}</p>
-                    <p className="mt-1 text-xs text-slate-600">
-                      <span className="font-mono tabular-nums">
-                        {formatCivilDateBR(expense.date)}
-                      </span>
-                      <span aria-hidden="true"> · </span>
-                      <span>{expense.categoryName}</span>
-                      <span aria-hidden="true"> · </span>
-                      <span>{expense.personName}</span>
-                      {expense.bankAccountName ? (
-                        <>
-                          <span aria-hidden="true"> · </span>
-                          <span>
-                            {expense.bankAccountName}
-                            {expense.bankAccountArchived ? ' (arquivada)' : ''}
+            {expenses.map((expense) => {
+              const formattedDescription = formatExpenseDescription(
+                expense.description,
+                expense.installmentNumber,
+                expense.installmentCount
+              );
+              const isInstallment =
+                Boolean(expense.installmentGroupId) &&
+                typeof expense.installmentNumber === 'number' &&
+                typeof expense.installmentCount === 'number';
+              const isRecurring = Boolean(expense.recurringExpenseId);
+
+              return (
+                <li key={expense.id} className="space-y-3 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium text-slate-900">{formattedDescription}</p>
+                        {isInstallment ? (
+                          <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums">
+                            {expense.installmentNumber}/{expense.installmentCount}
                           </span>
-                        </>
-                      ) : null}
+                        ) : null}
+                        {isRecurring ? (
+                          <span className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50/70 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
+                            <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
+                            <span>Recorrente</span>
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-xs text-slate-600">
+                        <span className="font-mono tabular-nums">
+                          {formatCivilDateBR(expense.date)}
+                        </span>
+                        <span aria-hidden="true"> · </span>
+                        <span>{expense.categoryName}</span>
+                        <span aria-hidden="true"> · </span>
+                        <span>{expense.personName}</span>
+                        {expense.bankAccountName ? (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>
+                              {expense.bankAccountName}
+                              {expense.bankAccountArchived ? ' (arquivada)' : ''}
+                            </span>
+                          </>
+                        ) : null}
+                      </p>
+                    </div>
+                    <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                      {formatCentsToBRL(expense.amountCents)}
                     </p>
                   </div>
-                  <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                    {formatCentsToBRL(expense.amountCents)}
-                  </p>
-                </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => openEdit(expense)}
-                    className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    <span>Editar</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeleting(expense)}
-                    className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Excluir</span>
-                  </button>
-                </div>
-              </li>
-            ))}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(expense)}
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>Editar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openDelete(expense)}
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Excluir</span>
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
@@ -860,6 +1093,64 @@ export function ExpensesClient({
         description="Preencha os dados da despesa. Valores são salvos exatamente em centavos."
       >
         <form onSubmit={handleSave} className="space-y-4" noValidate>
+          {editing ? (
+            editing.installmentGroupId ? (
+              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
+                Editando apenas a parcela{' '}
+                <strong className="font-mono">
+                  {editing.installmentNumber}/{editing.installmentCount}
+                </strong>
+                . As demais parcelas do grupo não serão alteradas.
+              </p>
+            ) : editing.recurringExpenseId ? (
+              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
+                Editando apenas este lançamento individual. Para alterar os próximos
+                meses, edite o modelo na aba Recorrentes.
+              </p>
+            ) : null
+          ) : (
+            <div>
+              <span className="block text-sm font-medium text-slate-800">
+                Tipo de lançamento
+              </span>
+              <div
+                role="tablist"
+                aria-label="Tipo de lançamento"
+                className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1"
+              >
+                {(
+                  [
+                    { value: 'single', label: 'Único' },
+                    { value: 'installment', label: 'Parcelado' },
+                    { value: 'recurring', label: 'Recorrente' },
+                  ] as const
+                ).map((option) => {
+                  const active = entryType === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      disabled={saving}
+                      onClick={() => {
+                        setEntryType(option.value);
+                        setFormError(null);
+                      }}
+                      className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="expense-description"
@@ -872,7 +1163,13 @@ export function ExpensesClient({
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Ex.: Supermercado da semana"
+              placeholder={
+                !editing && entryType === 'installment'
+                  ? 'Ex.: Notebook, Compra no cartão'
+                  : !editing && entryType === 'recurring'
+                  ? 'Ex.: Aluguel, Internet fibra'
+                  : 'Ex.: Supermercado da semana'
+              }
               maxLength={140}
               disabled={saving}
               autoFocus
@@ -911,7 +1208,13 @@ export function ExpensesClient({
             <DatePickerInput
               key={`${editing?.id ?? 'new-expense'}-${formSessionId}`}
               id="expense-date"
-              label="Data (DD/MM/AAAA)"
+              label={
+                !editing && entryType === 'recurring'
+                  ? 'Data da primeira ocorrência'
+                  : !editing && entryType === 'installment'
+                  ? 'Data da primeira parcela'
+                  : 'Data (DD/MM/AAAA)'
+              }
               value={date}
               onChange={(iso) => {
                 setDate(iso);
@@ -924,6 +1227,165 @@ export function ExpensesClient({
               disabled={saving}
             />
           </div>
+
+          {!editing && entryType === 'installment' ? (
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="installment-count"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    Número de parcelas
+                  </label>
+                  <input
+                    id="installment-count"
+                    type="number"
+                    min={MIN_INSTALLMENT_COUNT}
+                    max={MAX_INSTALLMENT_COUNT}
+                    inputMode="numeric"
+                    value={installmentCountInput}
+                    onChange={(e) => setInstallmentCountInput(e.target.value)}
+                    disabled={saving}
+                    className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="installment-start"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    Parcela inicial
+                  </label>
+                  <input
+                    id="installment-start"
+                    type="number"
+                    min={1}
+                    max={MAX_INSTALLMENT_COUNT}
+                    inputMode="numeric"
+                    value={startInstallmentInput}
+                    onChange={(e) => setStartInstallmentInput(e.target.value)}
+                    disabled={saving}
+                    className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="installment-amount-mode"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    O valor informado é
+                  </label>
+                  <select
+                    id="installment-amount-mode"
+                    value={amountMode}
+                    onChange={(e) =>
+                      setAmountMode(e.target.value as InstallmentAmountMode)
+                    }
+                    disabled={saving}
+                    className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-100"
+                  >
+                    <option value="installment">da parcela</option>
+                    <option value="total">total da compra</option>
+                  </select>
+                </div>
+              </div>
+
+              {(() => {
+                const parsedCount = Number.parseInt(installmentCountInput, 10);
+                const parsedStart = Number.parseInt(startInstallmentInput, 10);
+
+                if (
+                  amountCents === null ||
+                  amountCents <= 0 ||
+                  Number.isNaN(parsedCount) ||
+                  Number.isNaN(parsedStart) ||
+                  !isValidCivilDate(date)
+                ) {
+                  return (
+                    <p className="text-xs text-slate-500">
+                      Informe valor, data e quantidade para visualizar a prévia das
+                      parcelas.
+                    </p>
+                  );
+                }
+
+                const split = buildInstallmentAmounts({
+                  amountCents,
+                  amountMode,
+                  installmentCount: parsedCount,
+                  startInstallment: parsedStart,
+                });
+
+                if (!split.ok) {
+                  return <p className="text-xs text-amber-800">{split.error}</p>;
+                }
+
+                const previewDates = buildInstallmentDates(date, split.amounts.length);
+                return (
+                  <div className="space-y-2 border-t border-slate-200 pt-2.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                      <span className="font-medium text-slate-800">
+                        Prévia: {split.amounts.length}{' '}
+                        {split.amounts.length === 1
+                          ? 'parcela gerada'
+                          : 'parcelas geradas'}{' '}
+                        ({parsedStart}/{parsedCount}
+                        {split.amounts.length > 1
+                          ? ` a ${parsedCount}/${parsedCount}`
+                          : ''}
+                        )
+                      </span>
+                      <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                        Total: {formatCentsToBRL(split.totalCents)}
+                      </span>
+                    </div>
+                    <ul className="max-h-32 space-y-1 overflow-y-auto pr-1 text-xs text-slate-600">
+                      {split.amounts.map((cents, index) => (
+                        <li
+                          key={`${parsedStart + index}-${previewDates[index]}`}
+                          className="flex items-center justify-between font-mono tabular-nums"
+                        >
+                          <span>
+                            {parsedStart + index}/{parsedCount} ·{' '}
+                            {formatCivilDateBR(previewDates[index])}
+                          </span>
+                          <span className="font-medium text-slate-900">
+                            {formatCentsToBRL(cents)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
+            </div>
+          ) : null}
+
+          {!editing && entryType === 'recurring' ? (
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+              <DatePickerInput
+                key={`expense-recurring-end-${formSessionId}`}
+                id="expense-recurring-end-date"
+                label="Data final (opcional)"
+                value={recurringEndDate}
+                minDate={isValidCivilDate(date) ? date : undefined}
+                onChange={(iso) => {
+                  setRecurringEndDate(iso);
+                  setRecurringEndDateError(null);
+                }}
+                onTextValidityChange={setRecurringEndDateError}
+                clearable={true}
+                variant="form"
+                disabled={saving}
+              />
+              <p className="text-xs leading-relaxed text-slate-700">
+                Serão criadas as ocorrências desde a data inicial até o ciclo atual.
+              </p>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
@@ -1021,7 +1483,15 @@ export function ExpensesClient({
               disabled={saving}
               className="min-h-[40px] rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
             >
-              {saving ? 'Salvando...' : editing ? 'Salvar alterações' : 'Registrar despesa'}
+              {saving
+                ? 'Salvando...'
+                : editing
+                ? 'Salvar alterações'
+                : entryType === 'installment'
+                ? 'Registrar parcelas'
+                : entryType === 'recurring'
+                ? 'Criar recorrente'
+                : 'Registrar despesa'}
             </button>
           </div>
         </form>
@@ -1030,18 +1500,87 @@ export function ExpensesClient({
       <Modal
         open={Boolean(deleting)}
         onClose={() => !deleteBusy && setDeleting(null)}
-        title="Excluir despesa"
+        title={deleting?.installmentGroupId ? 'Excluir parcela' : 'Excluir despesa'}
       >
         {deleting ? (
           <div className="space-y-4">
-            <p className="text-sm leading-relaxed text-slate-700">
-              Tem certeza que deseja excluir a despesa{' '}
-              <strong>{deleting.description}</strong> no valor de{' '}
-              <strong className="font-mono">
-                {formatCentsToBRL(deleting.amountCents)}
-              </strong>
-              ? Esta ação não pode ser desfeita.
-            </p>
+            {deleting.installmentGroupId ? (
+              <>
+                <p className="text-sm leading-relaxed text-slate-700">
+                  A despesa{' '}
+                  <strong>
+                    {formatExpenseDescription(
+                      deleting.description,
+                      deleting.installmentNumber,
+                      deleting.installmentCount
+                    )}
+                  </strong>{' '}
+                  (<strong className="font-mono">{formatCentsToBRL(deleting.amountCents)}</strong>)
+                  faz parte de um parcelamento. Escolha o que deseja excluir:
+                </p>
+
+                <fieldset className="space-y-2" disabled={deleteBusy}>
+                  <legend className="sr-only">Escopo da exclusão do parcelamento</legend>
+                  {(
+                    [
+                      {
+                        value: 'single',
+                        title: 'Só esta',
+                        description: `Remove somente a parcela ${deleting.installmentNumber}/${deleting.installmentCount} (${formatCivilDateBR(
+                          deleting.date
+                        )}).`,
+                      },
+                      {
+                        value: 'following',
+                        title: 'Esta e as seguintes',
+                        description: `Remove da parcela ${deleting.installmentNumber}/${deleting.installmentCount} até a parcela ${deleting.installmentCount}/${deleting.installmentCount}.`,
+                      },
+                      {
+                        value: 'all',
+                        title: 'Todas as parcelas do grupo',
+                        description:
+                          'Remove todas as parcelas deste parcelamento que ainda existem.',
+                      },
+                    ] as const
+                  ).map((option) => (
+                    <label
+                      key={option.value}
+                      className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm transition-colors ${
+                        deleteScope === option.value
+                          ? 'border-slate-900 bg-slate-50'
+                          : 'border-slate-200 bg-white hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="installment-delete-scope"
+                        value={option.value}
+                        checked={deleteScope === option.value}
+                        onChange={() => setDeleteScope(option.value)}
+                        className="mt-1 h-4 w-4 accent-slate-900"
+                      />
+                      <div>
+                        <span className="block font-medium text-slate-900">
+                          {option.title}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-slate-600">
+                          {option.description}
+                        </span>
+                      </div>
+                    </label>
+                  ))}
+                </fieldset>
+              </>
+            ) : (
+              <p className="text-sm leading-relaxed text-slate-700">
+                Tem certeza que deseja excluir a despesa{' '}
+                <strong>{deleting.description}</strong> no valor de{' '}
+                <strong className="font-mono">
+                  {formatCentsToBRL(deleting.amountCents)}
+                </strong>
+                ? Esta ação não pode ser desfeita.
+              </p>
+            )}
 
             <div className="flex items-center justify-end gap-3 pt-2">
               <button

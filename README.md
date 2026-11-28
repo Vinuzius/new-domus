@@ -17,15 +17,17 @@ Aplicação web pessoal em **pt-BR** para organização financeira doméstica, c
 
 ---
 
-## Funcionalidades implementadas (P0 + P1)
+## Funcionalidades implementadas (P0 + P1 + P2.1)
 
 - Barreira de acesso por senha compartilhada (`APP_ACCESS_PASSWORD`) com cookie assinado (`HttpOnly`, `SameSite=Lax`/`None` conforme contexto HTTPS, expiração de 7 dias) e limitador de tentativas em memória no servidor.
 - Logout e validação obrigatória de sessão no servidor em páginas protegidas (deduplicada por requisição via React `cache`) e Route Handlers (`/api/*`) com verificação de origem.
 - **Resumo financeiro por ciclo (`/`):** navegação entre ciclos (`< 04/11/2026 — 03/12/2026 >` ou `< Novembro de 2026 >` quando dia = 1), atalho **Ciclo atual**, total do período, quantidade de lançamentos, média por despesa, maior despesa, distribuição por categoria clicável e lista das despesas recentes.
 - **Configuração de ciclo financeiro (`/configuracoes`):** seleção do **Dia de início do ciclo** (1 a 28) persistido no PostgreSQL, permitindo alinhar os períodos ao fechamento do cartão de crédito ou manter meses completos do calendário (padrão: dia `1`).
 - **Pesquisa e filtros (`/despesas`):** pesquisa parcial por descrição (case-insensitive com debounce), seletores de **Data inicial** e **Data final** com calendário em português (`DD/MM/AAAA`), botão **Usar ciclo atual**, filtros combináveis por categoria, responsável e conta bancária, ordenação por data/valor, limpeza de filtros e total dos resultados filtrados.
-- CRUD de **Categorias**, com bloqueio de exclusão quando houver despesas vinculadas.
-- CRUD de **Pessoas / Responsáveis**, com bloqueio de exclusão quando houver despesas vinculadas e seleção de **responsável padrão** (`is_default`, único no banco via índice único parcial) para pré-seleção automática ao registrar novas despesas.
+- **Despesas parceladas (`/despesas`):** lançamento único, parcelado (2 a 60 parcelas, parcela inicial configurável, valor da parcela ou total da compra com prévia em tempo real e ajuste automático de fim de mês) e exclusão em 3 modos (**Só esta**, **Esta e as seguintes**, **Todas as parcelas do grupo**).
+- **Despesas recorrentes (`/recorrentes`):** cadastro de despesas fixas mensais com geração automática e idempotente até o fim do ciclo atual (sem cron), edição para futuras ocorrências, pausa/retomada sem geração retroativa do período pausado e exclusão preservando histórico.
+- CRUD de **Categorias**, com bloqueio de exclusão quando houver despesas ou modelos recorrentes vinculados.
+- CRUD de **Pessoas / Responsáveis**, com bloqueio de exclusão quando houver despesas ou modelos recorrentes vinculados e seleção de **responsável padrão** (`is_default`, único no banco via índice único parcial) para pré-seleção automática ao registrar novas despesas.
 - CRUD de **Contas Bancárias**, com instituição opcional, saldo inicial informativo em centavos inteiros, opção de **arquivamento / reativação** e seleção opcional de **conta padrão** (`is_default`, única entre contas ativas) para pré-seleção em novas despesas.
 - CRUD de **Despesas**, exigindo categoria e responsável, permitindo conta bancária opcional, gravando valores em centavos inteiros (`BRL`) e utilizando entrada no padrão brasileiro **`DD/MM/AAAA`** convertida com validação real de calendário para `DATE` (`YYYY-MM-DD`) sem deslocamento de fuso horário.
 

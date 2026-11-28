@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse, guardMutationApi } from '@/lib/api/http';
-import { expenseFormSchema } from '@/lib/domain/schemas';
+import { expenseDeleteScopeSchema, expenseFormSchema } from '@/lib/domain/schemas';
 import { expenseService } from '@/lib/services/expenses';
 
 export async function PATCH(
@@ -52,9 +52,18 @@ export async function DELETE(
   if (denied) return denied;
 
   const { id } = await context.params;
+  const rawScope = new URL(req.url).searchParams.get('escopo') ?? 'single';
+  const parsedScope = expenseDeleteScopeSchema.safeParse(rawScope);
+  if (!parsedScope.success) {
+    return NextResponse.json(
+      { ok: false, error: 'Modo de exclusão inválido.' },
+      { status: 400 }
+    );
+  }
+
   try {
-    await expenseService.remove(id);
-    return NextResponse.json({ ok: true });
+    const result = await expenseService.remove(id, parsedScope.data);
+    return NextResponse.json({ ok: true, data: result });
   } catch (error) {
     return apiErrorResponse(error, 'Não foi possível excluir a despesa.');
   }

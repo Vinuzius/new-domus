@@ -11,6 +11,9 @@ const brlInputFormatter = new Intl.NumberFormat('pt-BR', {
 });
 
 export const MAX_AMOUNT_CENTS = 999_999_999;
+export const MIN_INSTALLMENT_COUNT = 2;
+export const MAX_INSTALLMENT_COUNT = 60;
+export type InstallmentAmountMode = 'installment' | 'total';
 
 export function formatCentsToBRL(cents: number): string {
   if (!Number.isFinite(cents)) {
@@ -24,6 +27,98 @@ export function formatCentsToInput(cents: number): string {
     return '0,00';
   }
   return brlInputFormatter.format(Math.trunc(cents) / 100);
+}
+
+export function formatExpenseDescription(
+  description: string,
+  installmentNumber?: number | null,
+  installmentCount?: number | null
+): string {
+  if (
+    typeof installmentNumber === 'number' &&
+    typeof installmentCount === 'number' &&
+    installmentCount >= MIN_INSTALLMENT_COUNT &&
+    installmentNumber >= 1 &&
+    installmentNumber <= installmentCount
+  ) {
+    return `${description} (${installmentNumber}/${installmentCount})`;
+  }
+  return description;
+}
+
+export function buildInstallmentAmounts(params: {
+  amountCents: number;
+  amountMode: InstallmentAmountMode;
+  installmentCount: number;
+  startInstallment?: number;
+}): { ok: true; amounts: number[]; totalCents: number } | { ok: false; error: string } {
+  const { amountCents, amountMode, installmentCount, startInstallment = 1 } = params;
+
+  if (
+    !Number.isInteger(installmentCount) ||
+    installmentCount < MIN_INSTALLMENT_COUNT ||
+    installmentCount > MAX_INSTALLMENT_COUNT
+  ) {
+    return {
+      ok: false,
+      error: `O número de parcelas deve estar entre ${MIN_INSTALLMENT_COUNT} e ${MAX_INSTALLMENT_COUNT}.`,
+    };
+  }
+
+  if (
+    !Number.isInteger(startInstallment) ||
+    startInstallment < 1 ||
+    startInstallment > installmentCount
+  ) {
+    return {
+      ok: false,
+      error: 'A parcela inicial deve estar entre 1 e o número total de parcelas.',
+    };
+  }
+
+  if (!Number.isInteger(amountCents) || amountCents <= 0 || amountCents > MAX_AMOUNT_CENTS) {
+    return {
+      ok: false,
+      error: 'Informe um valor positivo válido dentro do limite permitido.',
+    };
+  }
+
+  const generatedCount = installmentCount - startInstallment + 1;
+
+  if (amountMode === 'installment') {
+    const totalCents = amountCents * generatedCount;
+    if (!Number.isSafeInteger(totalCents) || totalCents > MAX_AMOUNT_CENTS) {
+      return {
+        ok: false,
+        error: 'O valor total das parcelas excede o limite máximo permitido.',
+      };
+    }
+
+    return {
+      ok: true,
+      amounts: Array.from({ length: generatedCount }, () => amountCents),
+      totalCents,
+    };
+  }
+
+  const base = Math.floor(amountCents / generatedCount);
+  if (base < 1) {
+    return {
+      ok: false,
+      error: 'O valor total deve garantir pelo menos R$ 0,01 para cada parcela gerada.',
+    };
+  }
+
+  const remainder = amountCents - base * generatedCount;
+  const amounts = Array.from({ length: generatedCount }, (_, index) =>
+    index === 0 ? base + remainder : base
+  );
+
+  return {
+    ok: true,
+    amounts,
+    totalCents: amountCents,
+  };
 }
 
 /**

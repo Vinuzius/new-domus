@@ -13,6 +13,20 @@ export interface PersonItem {
   name: string;
   isDefault: boolean;
   expenseCount: number;
+  recurringCount: number;
+}
+
+function formatPersonUsage(expenseCount: number, recurringCount: number): string {
+  const parts: string[] = [];
+  if (expenseCount > 0) {
+    parts.push(`${expenseCount} ${expenseCount === 1 ? 'despesa' : 'despesas'}`);
+  }
+  if (recurringCount > 0) {
+    parts.push(
+      `${recurringCount} ${recurringCount === 1 ? 'recorrente' : 'recorrentes'}`
+    );
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Sem vínculos';
 }
 
 interface PeopleClientProps {
@@ -249,13 +263,7 @@ export function PeopleClient({ initialPeople }: PeopleClientProps) {
                       </div>
                     </td>
                     <td className="px-5 py-3.5 text-slate-600 tabular-nums">
-                      {person.expenseCount === 0
-                        ? 'Sem despesas vinculadas'
-                        : `${person.expenseCount} ${
-                            person.expenseCount === 1
-                              ? 'despesa vinculada'
-                              : 'despesas vinculadas'
-                          }`}
+                      {formatPersonUsage(person.expenseCount, person.recurringCount)}
                     </td>
                     <td className="px-5 py-3.5">
                       <div className="flex items-center justify-end gap-2">
@@ -345,15 +353,14 @@ export function PeopleClient({ initialPeople }: PeopleClientProps) {
       >
         {deleting ? (
           <div className="space-y-4">
-            {deleting.expenseCount > 0 ? (
+            {deleting.expenseCount + deleting.recurringCount > 0 ? (
               <p className="text-sm leading-relaxed text-slate-700">
                 <strong>{deleting.name}</strong> possui{' '}
-                <strong>{deleting.expenseCount}</strong>{' '}
-                {deleting.expenseCount === 1
-                  ? 'despesa vinculada'
-                  : 'despesas vinculadas'}
-                . Para impedir registros órfãos, altere o responsável ou exclua essas
-                despesas antes de continuar.
+                <strong>
+                  {formatPersonUsage(deleting.expenseCount, deleting.recurringCount)}
+                </strong>{' '}
+                vinculados. Altere o responsável ou exclua esses vínculos antes de
+                continuar.
               </p>
             ) : (
               <p className="text-sm leading-relaxed text-slate-700">
@@ -369,9 +376,11 @@ export function PeopleClient({ initialPeople }: PeopleClientProps) {
                 disabled={deleteBusy}
                 className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
               >
-                {deleting.expenseCount > 0 ? 'Entendi' : 'Cancelar'}
+                {deleting.expenseCount + deleting.recurringCount > 0
+                  ? 'Entendi'
+                  : 'Cancelar'}
               </button>
-              {deleting.expenseCount === 0 ? (
+              {deleting.expenseCount + deleting.recurringCount === 0 ? (
                 <button
                   type="button"
                   onClick={handleConfirmDelete}

@@ -1,6 +1,6 @@
 import { asc, count, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
-import { expenses, people } from '@/db/schema';
+import { expenses, people, recurringExpenses } from '@/db/schema';
 import { idSchema, personDefaultSchema, personSchema } from '@/lib/domain/schemas';
 import { ServiceError, translateDbError } from './errors';
 
@@ -9,6 +9,7 @@ export interface PersonWithUsage {
   name: string;
   isDefault: boolean;
   expenseCount: number;
+  recurringCount?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -18,6 +19,7 @@ export interface PersonRepository {
   findById(id: string): Promise<{ id: string; name: string; isDefault: boolean } | null>;
   findByNameCaseInsensitive(name: string): Promise<{ id: string; name: string } | null>;
   countLinkedExpenses(id: string): Promise<number>;
+  countLinkedRecurring?(id: string): Promise<number>;
   insert(name: string): Promise<PersonWithUsage>;
   updateName(id: string, name: string): Promise<PersonWithUsage | null>;
   setDefault(id: string, isDefault: boolean): Promise<PersonWithUsage | null>;
@@ -27,23 +29,44 @@ export interface PersonRepository {
 const drizzlePersonRepo: PersonRepository = {
   async listWithUsage() {
     const db = getDb();
-    const rows = await db
-      .select({
-        id: people.id,
-        name: people.name,
-        isDefault: people.isDefault,
-        createdAt: people.createdAt,
-        updatedAt: people.updatedAt,
-        expenseCount: count(expenses.id),
-      })
-      .from(people)
-      .leftJoin(expenses, eq(expenses.personId, people.id))
-      .groupBy(people.id)
-      .orderBy(asc(people.name));
+    const [personRows, expenseCounts, recurringCounts] = await Promise.all([
+      db
+        .select({
+          id: people.id,
+          name: people.name,
+          isDefault: people.isDefault,
+          createdAt: people.createdAt,
+          updatedAt: people.updatedAt,
+        })
+        .from(people)
+        .orderBy(asc(people.name)),
+      db
+        .select({
+          personId: expenses.personId,
+          total: count(expenses.id),
+        })
+        .from(expenses)
+        .groupBy(expenses.personId),
+      db
+        .select({
+          personId: recurringExpenses.personId,
+          total: count(recurringExpenses.id),
+        })
+        .from(recurringExpenses)
+        .groupBy(recurringExpenses.personId),
+    ]);
 
-    return rows.map((row) => ({
+    const expenseMap = new Map(
+      expenseCounts.map((row) => [row.personId, Number(row.total ?? 0)])
+    );
+    const recurringMap = new Map(
+      recurringCounts.map((row) => [row.personId, Number(row.total ?? 0)])
+    );
+
+    return personRows.map((row) => ({
       ...row,
-      expenseCount: Number(row.expenseCount ?? 0),
+      expenseCount: expenseMap.get(row.id) ?? 0,
+      recurringCount: recurringMap.get(row.id) ?? 0,
     }));
   },
 
@@ -76,12 +99,22 @@ const drizzlePersonRepo: PersonRepository = {
     return Number(row?.total ?? 0);
   },
 
+  async countLinkedRecurring(id) {
+    const db = getDb();
+    const [row] = await db
+      .select({ total: count(recurringExpenses.id) })
+      .from(recurringExpenses)
+      .where(eq(recurringExpenses.personId, id));
+    return Number(row?.total ?? 0);
+  },
+
   async insert(name) {
     const db = getDb();
     const [created] = await db.insert(people).values({ name }).returning();
     return {
       ...created,
       expenseCount: 0,
+      recurringCount: 0,
     };
   },
 
@@ -94,8 +127,11 @@ const drizzlePersonRepo: PersonRepository = {
       .returning();
 
     if (!updated) return null;
-    const expenseCount = await this.countLinkedExpenses(id);
-    return { ...updated, expenseCount };
+    const [expenseCount, recurringCount] = await Promise.all([
+      this.countLinkedExpenses(id),
+      this.countLinkedRecurring ? this.countLinkedRecurring(id) : Promise.resolve(0),
+    ]);
+    return { ...updated, expenseCount, recurringCount };
   },
 
   async setDefault(id, isDefault) {
@@ -129,14 +165,21 @@ const drizzlePersonRepo: PersonRepository = {
         return null;
       }
 
-      const [usage] = await tx
-        .select({ total: count(expenses.id) })
-        .from(expenses)
-        .where(eq(expenses.personId, id));
+      const [[usage], [recUsage]] = await Promise.all([
+        tx
+          .select({ total: count(expenses.id) })
+          .from(expenses)
+          .where(eq(expenses.personId, id)),
+        tx
+          .select({ total: count(recurringExpenses.id) })
+          .from(recurringExpenses)
+          .where(eq(recurringExpenses.personId, id)),
+      ]);
 
       return {
         ...updated,
         expenseCount: Number(usage?.total ?? 0),
+        recurringCount: Number(recUsage?.total ?? 0),
       };
     });
   },
@@ -263,12 +306,42 @@ export function createPersonService(repo: PersonRepository = drizzlePersonRepo) 
           throw new ServiceError('NOT_FOUND', 'Responsável não encontrado.', 404);
         }
 
-        const linkedCount = await repo.countLinkedExpenses(idParsed.data);
-        if (linkedCount > 0) {
+        const [linkedExpenses, linkedRecurring] = await Promise.all([
+          repo.countLinkedExpenses(idParsed.data),
+          repo.countLinkedRecurring
+            ? repo.countLinkedRecurring(idParsed.data)
+            : Promise.resolve(0),
+        ]);
+
+        if (linkedExpenses > 0 && linkedRecurring > 0) {
           throw new ServiceError(
             'FORBIDDEN_DELETE',
-            `Não é possível excluir "${existing.name}" porque existem ${linkedCount} ${
-              linkedCount === 1 ? 'despesa vinculada' : 'despesas vinculadas'
+            `Não é possível excluir "${existing.name}" porque existem ${linkedExpenses} ${
+              linkedExpenses === 1 ? 'despesa' : 'despesas'
+            } e ${linkedRecurring} ${
+              linkedRecurring === 1 ? 'despesa recorrente' : 'despesas recorrentes'
+            } vinculadas a essa pessoa.`,
+            409
+          );
+        }
+
+        if (linkedExpenses > 0) {
+          throw new ServiceError(
+            'FORBIDDEN_DELETE',
+            `Não é possível excluir "${existing.name}" porque existem ${linkedExpenses} ${
+              linkedExpenses === 1 ? 'despesa vinculada' : 'despesas vinculadas'
+            } a essa pessoa.`,
+            409
+          );
+        }
+
+        if (linkedRecurring > 0) {
+          throw new ServiceError(
+            'FORBIDDEN_DELETE',
+            `Não é possível excluir "${existing.name}" porque existem ${linkedRecurring} ${
+              linkedRecurring === 1
+                ? 'despesa recorrente vinculada'
+                : 'despesas recorrentes vinculadas'
             } a essa pessoa.`,
             409
           );

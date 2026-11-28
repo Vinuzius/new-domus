@@ -20,6 +20,7 @@ import { bankAccountService } from '@/lib/services/bank-accounts';
 import { categoryService } from '@/lib/services/categories';
 import { expenseService } from '@/lib/services/expenses';
 import { personService } from '@/lib/services/people';
+import { ensureRecurringExpenses } from '@/lib/services/recurring-expenses';
 import { settingsService } from '@/lib/services/settings';
 
 export const dynamic = 'force-dynamic';
@@ -87,24 +88,24 @@ export default async function DespesasPage({ searchParams }: DespesasPageProps) 
   let errorMessage: string | null = null;
 
   try {
-    const [filteredResult, categories, people, bankAccounts, settings] =
-      await Promise.all([
-        expenseService.listFiltered({
-          q: initialFilters.q || undefined,
-          startDate: initialFilters.startDate || undefined,
-          endDate: initialFilters.endDate || undefined,
-          categoryId: initialFilters.categoryId || undefined,
-          personId: initialFilters.personId || undefined,
-          bankAccountId: initialFilters.bankAccountId || undefined,
-          sort: initialFilters.sort,
-        }),
-        categoryService.list(),
-        personService.list(),
-        bankAccountService.list(),
-        settingsService.getFinancialSettings(),
-      ]);
-
+    const settings = await settingsService.getFinancialSettings();
     const currentCycle = getCurrentFinancialCycle(settings.cycleStartDay);
+    await ensureRecurringExpenses(currentCycle.endDate);
+
+    const [filteredResult, categories, people, bankAccounts] = await Promise.all([
+      expenseService.listFiltered({
+        q: initialFilters.q || undefined,
+        startDate: initialFilters.startDate || undefined,
+        endDate: initialFilters.endDate || undefined,
+        categoryId: initialFilters.categoryId || undefined,
+        personId: initialFilters.personId || undefined,
+        bankAccountId: initialFilters.bankAccountId || undefined,
+        sort: initialFilters.sort,
+      }),
+      categoryService.list(),
+      personService.list(),
+      bankAccountService.list(),
+    ]);
 
     data = {
       expenses: filteredResult.items.map((item) => ({
@@ -119,6 +120,10 @@ export default async function DespesasPage({ searchParams }: DespesasPageProps) 
         bankAccountId: item.bankAccountId,
         bankAccountName: item.bankAccountName,
         bankAccountArchived: item.bankAccountArchived,
+        installmentGroupId: item.installmentGroupId ?? null,
+        installmentNumber: item.installmentNumber ?? null,
+        installmentCount: item.installmentCount ?? null,
+        recurringExpenseId: item.recurringExpenseId ?? null,
       })),
       filteredTotalCents: filteredResult.filteredTotalCents,
       categories: categories.map((c) => ({ id: c.id, name: c.name })),

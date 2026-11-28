@@ -1,6 +1,6 @@
 import { asc, count, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
-import { categories, expenses } from '@/db/schema';
+import { categories, expenses, recurringExpenses } from '@/db/schema';
 import { categorySchema, idSchema } from '@/lib/domain/schemas';
 import { ServiceError, translateDbError } from './errors';
 
@@ -8,6 +8,7 @@ export interface CategoryWithUsage {
   id: string;
   name: string;
   expenseCount: number;
+  recurringCount?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -17,6 +18,7 @@ export interface CategoryRepository {
   findById(id: string): Promise<{ id: string; name: string } | null>;
   findByNameCaseInsensitive(name: string): Promise<{ id: string; name: string } | null>;
   countLinkedExpenses(id: string): Promise<number>;
+  countLinkedRecurring?(id: string): Promise<number>;
   insert(name: string): Promise<CategoryWithUsage>;
   updateName(id: string, name: string): Promise<CategoryWithUsage | null>;
   deleteById(id: string): Promise<boolean>;
@@ -25,22 +27,43 @@ export interface CategoryRepository {
 const drizzleCategoryRepo: CategoryRepository = {
   async listWithUsage() {
     const db = getDb();
-    const rows = await db
-      .select({
-        id: categories.id,
-        name: categories.name,
-        createdAt: categories.createdAt,
-        updatedAt: categories.updatedAt,
-        expenseCount: count(expenses.id),
-      })
-      .from(categories)
-      .leftJoin(expenses, eq(expenses.categoryId, categories.id))
-      .groupBy(categories.id)
-      .orderBy(asc(categories.name));
+    const [catRows, expenseCounts, recurringCounts] = await Promise.all([
+      db
+        .select({
+          id: categories.id,
+          name: categories.name,
+          createdAt: categories.createdAt,
+          updatedAt: categories.updatedAt,
+        })
+        .from(categories)
+        .orderBy(asc(categories.name)),
+      db
+        .select({
+          categoryId: expenses.categoryId,
+          total: count(expenses.id),
+        })
+        .from(expenses)
+        .groupBy(expenses.categoryId),
+      db
+        .select({
+          categoryId: recurringExpenses.categoryId,
+          total: count(recurringExpenses.id),
+        })
+        .from(recurringExpenses)
+        .groupBy(recurringExpenses.categoryId),
+    ]);
 
-    return rows.map((row) => ({
+    const expenseMap = new Map(
+      expenseCounts.map((row) => [row.categoryId, Number(row.total ?? 0)])
+    );
+    const recurringMap = new Map(
+      recurringCounts.map((row) => [row.categoryId, Number(row.total ?? 0)])
+    );
+
+    return catRows.map((row) => ({
       ...row,
-      expenseCount: Number(row.expenseCount ?? 0),
+      expenseCount: expenseMap.get(row.id) ?? 0,
+      recurringCount: recurringMap.get(row.id) ?? 0,
     }));
   },
 
@@ -73,12 +96,22 @@ const drizzleCategoryRepo: CategoryRepository = {
     return Number(row?.total ?? 0);
   },
 
+  async countLinkedRecurring(id) {
+    const db = getDb();
+    const [row] = await db
+      .select({ total: count(recurringExpenses.id) })
+      .from(recurringExpenses)
+      .where(eq(recurringExpenses.categoryId, id));
+    return Number(row?.total ?? 0);
+  },
+
   async insert(name) {
     const db = getDb();
     const [created] = await db.insert(categories).values({ name }).returning();
     return {
       ...created,
       expenseCount: 0,
+      recurringCount: 0,
     };
   },
 
@@ -91,8 +124,11 @@ const drizzleCategoryRepo: CategoryRepository = {
       .returning();
 
     if (!updated) return null;
-    const expenseCount = await this.countLinkedExpenses(id);
-    return { ...updated, expenseCount };
+    const [expenseCount, recurringCount] = await Promise.all([
+      this.countLinkedExpenses(id),
+      this.countLinkedRecurring ? this.countLinkedRecurring(id) : Promise.resolve(0),
+    ]);
+    return { ...updated, expenseCount, recurringCount };
   },
 
   async deleteById(id) {
@@ -187,12 +223,42 @@ export function createCategoryService(repo: CategoryRepository = drizzleCategory
           throw new ServiceError('NOT_FOUND', 'Categoria não encontrada.', 404);
         }
 
-        const linkedCount = await repo.countLinkedExpenses(idParsed.data);
-        if (linkedCount > 0) {
+        const [linkedExpenses, linkedRecurring] = await Promise.all([
+          repo.countLinkedExpenses(idParsed.data),
+          repo.countLinkedRecurring
+            ? repo.countLinkedRecurring(idParsed.data)
+            : Promise.resolve(0),
+        ]);
+
+        if (linkedExpenses > 0 && linkedRecurring > 0) {
           throw new ServiceError(
             'FORBIDDEN_DELETE',
-            `Não é possível excluir "${existing.name}" porque existem ${linkedCount} ${
-              linkedCount === 1 ? 'despesa vinculada' : 'despesas vinculadas'
+            `Não é possível excluir "${existing.name}" porque existem ${linkedExpenses} ${
+              linkedExpenses === 1 ? 'despesa' : 'despesas'
+            } e ${linkedRecurring} ${
+              linkedRecurring === 1 ? 'despesa recorrente' : 'despesas recorrentes'
+            } vinculadas a ela.`,
+            409
+          );
+        }
+
+        if (linkedExpenses > 0) {
+          throw new ServiceError(
+            'FORBIDDEN_DELETE',
+            `Não é possível excluir "${existing.name}" porque existem ${linkedExpenses} ${
+              linkedExpenses === 1 ? 'despesa vinculada' : 'despesas vinculadas'
+            } a ela.`,
+            409
+          );
+        }
+
+        if (linkedRecurring > 0) {
+          throw new ServiceError(
+            'FORBIDDEN_DELETE',
+            `Não é possível excluir "${existing.name}" porque existem ${linkedRecurring} ${
+              linkedRecurring === 1
+                ? 'despesa recorrente vinculada'
+                : 'despesas recorrentes vinculadas'
             } a ela.`,
             409
           );
