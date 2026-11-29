@@ -382,25 +382,32 @@ export function clampDayToMonth(year: number, month: number, targetDay: number):
   ).padStart(2, '0')}`;
 }
 
-export function buildInstallmentDates(firstDateISO: string, count: number): string[] {
+export function buildInstallmentDates(
+  firstDateISO: string,
+  count: number,
+  cycleStartDay = 1
+): string[] {
   if (!isValidCivilDate(firstDateISO)) {
     throw new Error(`Data inicial de parcelamento inválida: ${firstDateISO}`);
+  }
+  if (!isValidCycleStartDay(cycleStartDay)) {
+    throw new Error(`Dia de início do ciclo inválido: ${cycleStartDay}`);
   }
   if (!Number.isInteger(count) || count < 1) {
     return [];
   }
 
-  const [yearStr, monthStr, dayStr] = firstDateISO.trim().split('-');
-  const startYear = Number.parseInt(yearStr, 10);
-  const startMonth = Number.parseInt(monthStr, 10);
-  const originalDay = Number.parseInt(dayStr, 10);
+  const normalizedFirstDate = firstDateISO.trim();
+  const dates: string[] = [normalizedFirstDate];
+  if (count === 1) {
+    return dates;
+  }
 
-  const dates: string[] = [];
-  for (let offset = 0; offset < count; offset += 1) {
-    const totalMonths = startYear * 12 + (startMonth - 1) + offset;
-    const targetYear = Math.floor(totalMonths / 12);
-    const targetMonth = (totalMonths % 12) + 1;
-    dates.push(clampDayToMonth(targetYear, targetMonth, originalDay));
+  const firstAnchor = getCycleAnchorFromDate(normalizedFirstDate, cycleStartDay);
+  for (let offset = 1; offset < count; offset += 1) {
+    const targetAnchor = shiftYearMonth(firstAnchor, offset);
+    const { startDate } = getFinancialCycleRange(targetAnchor, cycleStartDay);
+    dates.push(startDate);
   }
 
   return dates;

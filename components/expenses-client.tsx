@@ -935,7 +935,8 @@ export function ExpensesClient({
                   const formattedDescription = formatExpenseDescription(
                     expense.description,
                     expense.installmentNumber,
-                    expense.installmentCount
+                    expense.installmentCount,
+                    { includeInstallmentSuffix: false }
                   );
                   const isInstallment =
                     Boolean(expense.installmentGroupId) &&
@@ -1011,7 +1012,8 @@ export function ExpensesClient({
               const formattedDescription = formatExpenseDescription(
                 expense.description,
                 expense.installmentNumber,
-                expense.installmentCount
+                expense.installmentCount,
+                { includeInstallmentSuffix: false }
               );
               const isInstallment =
                 Boolean(expense.installmentGroupId) &&
@@ -1323,7 +1325,11 @@ export function ExpensesClient({
                   return <p className="text-xs text-amber-800">{split.error}</p>;
                 }
 
-                const previewDates = buildInstallmentDates(date, split.amounts.length);
+                const previewDates = buildInstallmentDates(
+                  date,
+                  split.amounts.length,
+                  currentCycle.cycleStartDay
+                );
                 return (
                   <div className="space-y-2 border-t border-slate-200 pt-2.5">
                     <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
