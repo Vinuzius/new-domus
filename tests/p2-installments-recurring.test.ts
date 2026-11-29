@@ -56,6 +56,208 @@ function makeUuid(n: number): string {
   return `99999999-9999-4999-8999-${String(n).padStart(12, '0')}`;
 }
 
+function createInMemoryRecurringSetup(options?: {
+  archiveShouldFail?: boolean;
+}) {
+  let recSeq = 1;
+  let expSeq = 1;
+  let generateCalls = 0;
+  const recurringStore = new Map<string, RecurringExpenseRecord>();
+  const archivedRecords: NewDeletedRecordRow[] = [];
+  const generatedExpenses: Array<{
+    id: string;
+    recurringExpenseId: string | null;
+    description: string;
+    amountCents: number;
+    date: string;
+  }> = [];
+
+  const repo: RecurringExpenseRepository = {
+    async listAll() {
+      return Array.from(recurringStore.values());
+    },
+    async listActiveGenerationCandidates() {
+      return Array.from(recurringStore.values())
+        .filter((model) => model.active)
+        .map((model) => ({
+          id: model.id,
+          startDate: model.startDate,
+          endDate: model.endDate,
+          dayOfMonth: model.dayOfMonth,
+          lastGeneratedDate: model.lastGeneratedDate,
+        }));
+    },
+    async findById(id) {
+      return recurringStore.get(id) ?? null;
+    },
+    async countGeneratedAfterDate(id, afterDate) {
+      return generatedExpenses.filter(
+        (exp) => exp.recurringExpenseId === id && exp.date > afterDate
+      ).length;
+    },
+    async categoryExists(id) {
+      return id === CAT_1;
+    },
+    async personExists(id) {
+      return id === PERSON_1;
+    },
+    async findBankAccount(id) {
+      if (id === ACC_ACTIVE) return { id: ACC_ACTIVE, archived: false };
+      if (id === ACC_ARCHIVED) return { id: ACC_ARCHIVED, archived: true };
+      return null;
+    },
+    async insert(data) {
+      const id = makeUuid(100 + recSeq++);
+      const now = new Date();
+      const record: RecurringExpenseRecord = {
+        id,
+        description: data.description,
+        amountCents: data.amountCents,
+        categoryId: data.categoryId,
+        categoryName: 'Moradia',
+        personId: data.personId,
+        personName: 'Eu',
+        bankAccountId: data.bankAccountId,
+        bankAccountName: data.bankAccountId ? 'Conta' : null,
+        bankAccountArchived: data.bankAccountId === ACC_ARCHIVED,
+        dayOfMonth: data.dayOfMonth,
+        startDate: data.startDate,
+        endDate: data.endDate,
+        active: true,
+        lastGeneratedDate: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      recurringStore.set(id, record);
+      return record;
+    },
+    async update(id, data) {
+      const existing = recurringStore.get(id);
+      if (!existing) return null;
+      const updated: RecurringExpenseRecord = {
+        ...existing,
+        ...data,
+        updatedAt: new Date(),
+      };
+      recurringStore.set(id, updated);
+      return updated;
+    },
+    async setActive(id, active, upToDate) {
+      const existing = recurringStore.get(id);
+      if (!existing) return null;
+      let nextWatermark = existing.lastGeneratedDate;
+      if (active && upToDate) {
+        const allUpTo = listRecurringOccurrenceDates({
+          startDate: existing.startDate,
+          endDate: existing.endDate,
+          dayOfMonth: existing.dayOfMonth,
+          lastGeneratedDate: null,
+          upToDate,
+        });
+        const catchUp = allUpTo.length > 0 ? allUpTo[allUpTo.length - 1] : null;
+        if (catchUp && (!nextWatermark || catchUp > nextWatermark)) {
+          nextWatermark = catchUp;
+        }
+      }
+      const updated: RecurringExpenseRecord = {
+        ...existing,
+        active,
+        lastGeneratedDate: nextWatermark,
+        updatedAt: new Date(),
+      };
+      recurringStore.set(id, updated);
+      return updated;
+    },
+    async deleteById(id) {
+      const existing = recurringStore.get(id);
+      if (!existing) return false;
+
+      await archiveDeletedRecords(
+        async (entries) => {
+          if (options?.archiveShouldFail) {
+            throw new Error('Falha simulada ao gravar auditoria de exclusão.');
+          }
+          archivedRecords.push(...entries);
+        },
+        [
+          {
+            entityType: 'recurring_expense',
+            entityId: existing.id,
+            deleteScope: null,
+            payload: buildDeletedRecurringExpensePayload(existing, {
+              categoryName: existing.categoryName,
+              personName: existing.personName,
+              bankAccountName: existing.bankAccountName,
+            }),
+          },
+        ]
+      );
+
+      const existed = recurringStore.delete(id);
+      if (existed) {
+        for (const exp of generatedExpenses) {
+          if (exp.recurringExpenseId === id) {
+            exp.recurringExpenseId = null;
+          }
+        }
+      }
+      return existed;
+    },
+    async generateDueOccurrences(upToDate) {
+      generateCalls += 1;
+      let generatedCount = 0;
+      let processedModels = 0;
+
+      for (const model of recurringStore.values()) {
+        if (!model.active) continue;
+        processedModels += 1;
+
+        const dueDates = listRecurringOccurrenceDates({
+          startDate: model.startDate,
+          endDate: model.endDate,
+          dayOfMonth: model.dayOfMonth,
+          lastGeneratedDate: model.lastGeneratedDate,
+          upToDate,
+        });
+
+        if (dueDates.length === 0) continue;
+
+        for (const date of dueDates) {
+          const duplicate = generatedExpenses.some(
+            (exp) => exp.recurringExpenseId === model.id && exp.date === date
+          );
+          if (!duplicate) {
+            generatedExpenses.push({
+              id: makeUuid(500 + expSeq++),
+              recurringExpenseId: model.id,
+              description: model.description,
+              amountCents: model.amountCents,
+              date,
+            });
+            generatedCount += 1;
+          }
+        }
+
+        const latest = dueDates[dueDates.length - 1];
+        if (!model.lastGeneratedDate || latest > model.lastGeneratedDate) {
+          model.lastGeneratedDate = latest;
+        }
+      }
+
+      return { generatedCount, processedModels };
+    },
+  };
+
+  const service = createRecurringExpenseService(repo, async () => '2026-04-30');
+  return {
+    service,
+    recurringStore,
+    generatedExpenses,
+    archivedRecords,
+    getGenerateCalls: () => generateCalls,
+  };
+}
+
 describe('P2.1 — Parcelamento (valores, datas e exclusão em 3 modos)', () => {
   it('divide valores com centavo remanescente na primeira parcela gerada e preserva soma exata', () => {
     const res100 = buildInstallmentAmounts({
@@ -447,207 +649,6 @@ describe('P2.1 — Parcelamento (valores, datas e exclusão em 3 modos)', () => 
 });
 
 describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e integridade)', () => {
-  function createInMemoryRecurringSetup(options?: {
-    archiveShouldFail?: boolean;
-  }) {
-    let recSeq = 1;
-    let expSeq = 1;
-    let generateCalls = 0;
-    const recurringStore = new Map<string, RecurringExpenseRecord>();
-    const archivedRecords: NewDeletedRecordRow[] = [];
-    const generatedExpenses: Array<{
-      id: string;
-      recurringExpenseId: string | null;
-      description: string;
-      amountCents: number;
-      date: string;
-    }> = [];
-
-    const repo: RecurringExpenseRepository = {
-      async listAll() {
-        return Array.from(recurringStore.values());
-      },
-      async listActiveGenerationCandidates() {
-        return Array.from(recurringStore.values())
-          .filter((model) => model.active)
-          .map((model) => ({
-            id: model.id,
-            startDate: model.startDate,
-            endDate: model.endDate,
-            dayOfMonth: model.dayOfMonth,
-            lastGeneratedDate: model.lastGeneratedDate,
-          }));
-      },
-      async findById(id) {
-        return recurringStore.get(id) ?? null;
-      },
-      async countGeneratedAfterDate(id, afterDate) {
-        return generatedExpenses.filter(
-          (exp) => exp.recurringExpenseId === id && exp.date > afterDate
-        ).length;
-      },
-      async categoryExists(id) {
-        return id === CAT_1;
-      },
-      async personExists(id) {
-        return id === PERSON_1;
-      },
-      async findBankAccount(id) {
-        if (id === ACC_ACTIVE) return { id: ACC_ACTIVE, archived: false };
-        if (id === ACC_ARCHIVED) return { id: ACC_ARCHIVED, archived: true };
-        return null;
-      },
-      async insert(data) {
-        const id = makeUuid(100 + recSeq++);
-        const now = new Date();
-        const record: RecurringExpenseRecord = {
-          id,
-          description: data.description,
-          amountCents: data.amountCents,
-          categoryId: data.categoryId,
-          categoryName: 'Moradia',
-          personId: data.personId,
-          personName: 'Eu',
-          bankAccountId: data.bankAccountId,
-          bankAccountName: data.bankAccountId ? 'Conta' : null,
-          bankAccountArchived: data.bankAccountId === ACC_ARCHIVED,
-          dayOfMonth: data.dayOfMonth,
-          startDate: data.startDate,
-          endDate: data.endDate,
-          active: true,
-          lastGeneratedDate: null,
-          createdAt: now,
-          updatedAt: now,
-        };
-        recurringStore.set(id, record);
-        return record;
-      },
-      async update(id, data) {
-        const existing = recurringStore.get(id);
-        if (!existing) return null;
-        const updated: RecurringExpenseRecord = {
-          ...existing,
-          ...data,
-          updatedAt: new Date(),
-        };
-        recurringStore.set(id, updated);
-        return updated;
-      },
-      async setActive(id, active, upToDate) {
-        const existing = recurringStore.get(id);
-        if (!existing) return null;
-        let nextWatermark = existing.lastGeneratedDate;
-        if (active && upToDate) {
-          const allUpTo = listRecurringOccurrenceDates({
-            startDate: existing.startDate,
-            endDate: existing.endDate,
-            dayOfMonth: existing.dayOfMonth,
-            lastGeneratedDate: null,
-            upToDate,
-          });
-          const catchUp = allUpTo.length > 0 ? allUpTo[allUpTo.length - 1] : null;
-          if (catchUp && (!nextWatermark || catchUp > nextWatermark)) {
-            nextWatermark = catchUp;
-          }
-        }
-        const updated: RecurringExpenseRecord = {
-          ...existing,
-          active,
-          lastGeneratedDate: nextWatermark,
-          updatedAt: new Date(),
-        };
-        recurringStore.set(id, updated);
-        return updated;
-      },
-      async deleteById(id) {
-        const existing = recurringStore.get(id);
-        if (!existing) return false;
-
-        await archiveDeletedRecords(
-          async (entries) => {
-            if (options?.archiveShouldFail) {
-              throw new Error('Falha simulada ao gravar auditoria de exclusão.');
-            }
-            archivedRecords.push(...entries);
-          },
-          [
-            {
-              entityType: 'recurring_expense',
-              entityId: existing.id,
-              deleteScope: null,
-              payload: buildDeletedRecurringExpensePayload(existing, {
-                categoryName: existing.categoryName,
-                personName: existing.personName,
-                bankAccountName: existing.bankAccountName,
-              }),
-            },
-          ]
-        );
-
-        const existed = recurringStore.delete(id);
-        if (existed) {
-          for (const exp of generatedExpenses) {
-            if (exp.recurringExpenseId === id) {
-              exp.recurringExpenseId = null;
-            }
-          }
-        }
-        return existed;
-      },
-      async generateDueOccurrences(upToDate) {
-        generateCalls += 1;
-        let generatedCount = 0;
-        let processedModels = 0;
-
-        for (const model of recurringStore.values()) {
-          if (!model.active) continue;
-          processedModels += 1;
-
-          const dueDates = listRecurringOccurrenceDates({
-            startDate: model.startDate,
-            endDate: model.endDate,
-            dayOfMonth: model.dayOfMonth,
-            lastGeneratedDate: model.lastGeneratedDate,
-            upToDate,
-          });
-
-          if (dueDates.length === 0) continue;
-
-          for (const date of dueDates) {
-            const duplicate = generatedExpenses.some(
-              (exp) => exp.recurringExpenseId === model.id && exp.date === date
-            );
-            if (!duplicate) {
-              generatedExpenses.push({
-                id: makeUuid(500 + expSeq++),
-                recurringExpenseId: model.id,
-                description: model.description,
-                amountCents: model.amountCents,
-                date,
-              });
-              generatedCount += 1;
-            }
-          }
-
-          const latest = dueDates[dueDates.length - 1];
-          if (!model.lastGeneratedDate || latest > model.lastGeneratedDate) {
-            model.lastGeneratedDate = latest;
-          }
-        }
-
-        return { generatedCount, processedModels };
-      },
-    };
-
-    const service = createRecurringExpenseService(repo, async () => '2026-04-30');
-    return {
-      service,
-      recurringStore,
-      generatedExpenses,
-      archivedRecords,
-      getGenerateCalls: () => generateCalls,
-    };
-  }
 
   it('gera retroativamente com idempotência, respeita dia 31 e não recria ocorrência excluída', async () => {
     const { service, recurringStore, generatedExpenses } =

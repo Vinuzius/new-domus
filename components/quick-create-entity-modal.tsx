@@ -190,12 +190,17 @@ export function ExpenseClassificationFields({
       );
       setSaving(false);
 
-      if (!result.ok || !result.data) {
+      if (!result.ok) {
         if (result.unauthorized) {
           router.replace('/login');
           return;
         }
-        setFormError(result.ok ? 'Não foi possível criar a categoria.' : result.error);
+        setFormError(result.error);
+        return;
+      }
+
+      if (!result.data) {
+        setFormError('Não foi possível criar a categoria.');
         return;
       }
 
@@ -225,14 +230,17 @@ export function ExpenseClassificationFields({
       );
       setSaving(false);
 
-      if (!result.ok || !result.data) {
+      if (!result.ok) {
         if (result.unauthorized) {
           router.replace('/login');
           return;
         }
-        setFormError(
-          result.ok ? 'Não foi possível cadastrar o responsável.' : result.error
-        );
+        setFormError(result.error);
+        return;
+      }
+
+      if (!result.data) {
+        setFormError('Não foi possível cadastrar o responsável.');
         return;
       }
 
@@ -271,14 +279,17 @@ export function ExpenseClassificationFields({
     );
     setSaving(false);
 
-    if (!result.ok || !result.data) {
+    if (!result.ok) {
       if (result.unauthorized) {
         router.replace('/login');
         return;
       }
-      setFormError(
-        result.ok ? 'Não foi possível cadastrar a conta bancária.' : result.error
-      );
+      setFormError(result.error);
+      return;
+    }
+
+    if (!result.data) {
+      setFormError('Não foi possível cadastrar a conta bancária.');
       return;
     }
 
