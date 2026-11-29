@@ -32,9 +32,12 @@ export function formatCentsToInput(cents: number): string {
 export function formatExpenseDescription(
   description: string,
   installmentNumber?: number | null,
-  installmentCount?: number | null
+  installmentCount?: number | null,
+  options?: { includeInstallmentSuffix?: boolean }
 ): string {
+  const includeSuffix = options?.includeInstallmentSuffix ?? true;
   if (
+    includeSuffix &&
     typeof installmentNumber === 'number' &&
     typeof installmentCount === 'number' &&
     installmentCount >= MIN_INSTALLMENT_COUNT &&

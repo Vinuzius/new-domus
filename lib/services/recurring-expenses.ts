@@ -1,4 +1,4 @@
-import { asc, eq, sql } from 'drizzle-orm';
+import { and, asc, count, eq, gt, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import {
   bankAccounts,
@@ -12,6 +12,7 @@ import {
   getCurrentCycleEndDate,
   getLastRecurringOccurrenceUpTo,
   getNextRecurringOccurrenceDate,
+  getTodayCivilDate,
   isValidCivilDate,
   listRecurringOccurrenceDates,
 } from '@/lib/domain/dates';
@@ -49,6 +50,7 @@ export interface RecurringExpenseRecord {
 export interface RecurringExpenseListItem extends RecurringExpenseRecord {
   status: RecurringExpenseStatus;
   nextOccurrenceDate: string | null;
+  expensesAfterEndDateCount?: number;
 }
 
 export interface EnsureRecurringResult {
@@ -57,9 +59,19 @@ export interface EnsureRecurringResult {
   upToDate: string;
 }
 
+export interface RecurringGenerationCandidate {
+  id: string;
+  startDate: string;
+  endDate: string | null;
+  dayOfMonth: number;
+  lastGeneratedDate: string | null;
+}
+
 export interface RecurringExpenseRepository {
   listAll(): Promise<RecurringExpenseRecord[]>;
+  listActiveGenerationCandidates?(): Promise<RecurringGenerationCandidate[]>;
   findById(id: string): Promise<RecurringExpenseRecord | null>;
+  countGeneratedAfterDate?(id: string, afterDate: string): Promise<number>;
   categoryExists(id: string): Promise<boolean>;
   personExists(id: string): Promise<boolean>;
   findBankAccount(id: string): Promise<{ id: string; archived: boolean } | null>;
@@ -97,10 +109,20 @@ export interface RecurringExpenseRepository {
   }>;
 }
 
-export function computeRecurringMetadata(row: RecurringExpenseRecord): {
+export function computeRecurringMetadata(
+  row: RecurringExpenseRecord,
+  referenceDate: string = getTodayCivilDate()
+): {
   status: RecurringExpenseStatus;
   nextOccurrenceDate: string | null;
 } {
+  if (
+    row.endDate &&
+    (row.endDate < referenceDate || (!row.active && row.endDate <= referenceDate))
+  ) {
+    return { status: 'ended', nextOccurrenceDate: null };
+  }
+
   if (!row.active) {
     return { status: 'paused', nextOccurrenceDate: null };
   }
@@ -169,6 +191,20 @@ const drizzleRecurringExpenseRepo: RecurringExpenseRepository = {
     }));
   },
 
+  async listActiveGenerationCandidates() {
+    const db = getDb();
+    return db
+      .select({
+        id: recurringExpenses.id,
+        startDate: recurringExpenses.startDate,
+        endDate: recurringExpenses.endDate,
+        dayOfMonth: recurringExpenses.dayOfMonth,
+        lastGeneratedDate: recurringExpenses.lastGeneratedDate,
+      })
+      .from(recurringExpenses)
+      .where(eq(recurringExpenses.active, true));
+  },
+
   async findById(id) {
     const db = getDb();
     const [row] = await db
@@ -204,6 +240,15 @@ const drizzleRecurringExpenseRepo: RecurringExpenseRepository = {
       bankAccountName: row.bankAccountName ?? null,
       bankAccountArchived: Boolean(row.bankAccountArchived),
     };
+  },
+
+  async countGeneratedAfterDate(id, afterDate) {
+    const db = getDb();
+    const [row] = await db
+      .select({ total: count(expenses.id) })
+      .from(expenses)
+      .where(and(eq(expenses.recurringExpenseId, id), gt(expenses.date, afterDate)));
+    return Number(row?.total ?? 0);
   },
 
   async categoryExists(id) {
@@ -480,6 +525,29 @@ export function createRecurringExpenseService(
     ): Promise<EnsureRecurringResult> {
       try {
         const upToDate = await resolveUpToDate(upToDateOverride);
+
+        if (repo.listActiveGenerationCandidates) {
+          const candidates = await repo.listActiveGenerationCandidates();
+          const hasPending = candidates.some(
+            (model) =>
+              listRecurringOccurrenceDates({
+                startDate: model.startDate,
+                endDate: model.endDate,
+                dayOfMonth: model.dayOfMonth,
+                lastGeneratedDate: model.lastGeneratedDate,
+                upToDate,
+              }).length > 0
+          );
+
+          if (!hasPending) {
+            return {
+              generatedCount: 0,
+              processedModels: 0,
+              upToDate,
+            };
+          }
+        }
+
         const result = await repo.generateDueOccurrences(upToDate);
         return {
           ...result,
@@ -597,7 +665,15 @@ export function createRecurringExpenseService(
           throw new ServiceError('NOT_FOUND', 'Despesa recorrente não encontrada.', 404);
         }
 
-        return toListItem(updated);
+        const expensesAfterEndDateCount =
+          parsed.data.endDate && repo.countGeneratedAfterDate
+            ? await repo.countGeneratedAfterDate(idParsed.data, parsed.data.endDate)
+            : 0;
+
+        return {
+          ...toListItem(updated),
+          expensesAfterEndDateCount,
+        };
       } catch (error) {
         console.error('Erro ao atualizar despesa recorrente:', error);
         throw translateDbError(

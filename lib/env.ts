@@ -10,6 +10,7 @@ export interface ServerConfigStatus {
 
 declare global {
   var __domusEphemeralSessionSecret: string | undefined;
+  var __domusPoolerPortWarned: boolean | undefined;
 }
 
 export const MIN_SESSION_SECRET_LENGTH = 32;
@@ -43,11 +44,33 @@ export function getServerConfigStatus(): ServerConfigStatus {
   };
 }
 
+function warnIfTransactionPoolerPort(url: string): void {
+  if (
+    process.env.NODE_ENV !== 'production' ||
+    globalThis.__domusPoolerPortWarned
+  ) {
+    return;
+  }
+
+  try {
+    const parsed = new URL(url);
+    if (parsed.port === '6543') {
+      globalThis.__domusPoolerPortWarned = true;
+      console.warn(
+        'DATABASE_URL usa o Transaction Pooler (porta 6543), que causou travamentos neste app. Use o Session Pooler (porta 5432).'
+      );
+    }
+  } catch {
+    // URL inválida será tratada no momento da conexão.
+  }
+}
+
 export function getDatabaseUrl(): string {
   const url = process.env.DATABASE_URL?.trim();
   if (!url) {
     throw new Error('Variável de ambiente DATABASE_URL não configurada no servidor.');
   }
+  warnIfTransactionPoolerPort(url);
   return url;
 }
 

@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  Ban,
   Pause,
   Pencil,
   Play,
@@ -52,6 +53,7 @@ export interface RecurringExpenseRowItem {
   lastGeneratedDate: string | null;
   status: RecurringExpenseStatus;
   nextOccurrenceDate: string | null;
+  expensesAfterEndDateCount?: number;
 }
 
 interface RecurringExpensesClientProps {
@@ -130,6 +132,12 @@ export function RecurringExpensesClient({
   const [saving, setSaving] = useState(false);
 
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [ending, setEnding] = useState<RecurringExpenseRowItem | null>(null);
+  const [endingSessionId, setEndingSessionId] = useState(0);
+  const [endingEndDate, setEndingEndDate] = useState('');
+  const [endingDateError, setEndingDateError] = useState<string | null>(null);
+  const [endingFormError, setEndingFormError] = useState<string | null>(null);
+  const [endingBusy, setEndingBusy] = useState(false);
   const [deleting, setDeleting] = useState<RecurringExpenseRowItem | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
@@ -185,6 +193,14 @@ export function RecurringExpensesClient({
     setBankAccountId(item.bankAccountId ?? '');
     setFormError(null);
     setFormOpen(true);
+  }
+
+  function openEndModal(item: RecurringExpenseRowItem) {
+    setEndingSessionId((prev) => prev + 1);
+    setEnding(item);
+    setEndingEndDate(getTodayCivilDate());
+    setEndingDateError(null);
+    setEndingFormError(null);
   }
 
   async function handleSave(event: React.FormEvent<HTMLFormElement>) {
@@ -258,11 +274,18 @@ export function RecurringExpensesClient({
         return;
       }
 
+      const afterCount = result.data?.expensesAfterEndDateCount ?? 0;
       setFormOpen(false);
       setFeedback({
         type: 'success',
         message:
-          'Despesa recorrente atualizada. As alterações valem para as próximas ocorrências.',
+          afterCount > 0
+            ? `Despesa recorrente atualizada. ${afterCount} ${
+                afterCount === 1
+                  ? 'despesa já gerada após a data final foi mantida; exclua-a manualmente se necessário.'
+                  : 'despesas já geradas após a data final foram mantidas; exclua-as manualmente se necessário.'
+              }`
+            : 'Despesa recorrente atualizada. As alterações valem para as próximas ocorrências.',
       });
       router.refresh();
       return;
@@ -387,6 +410,74 @@ export function RecurringExpensesClient({
     router.refresh();
   }
 
+  async function handleConfirmEnd(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!ending || endingBusy) return;
+    setEndingFormError(null);
+
+    if (endingDateError) {
+      setEndingFormError(endingDateError);
+      return;
+    }
+
+    if (!isValidCivilDate(endingEndDate)) {
+      setEndingFormError('Informe uma data de encerramento válida (DD/MM/AAAA).');
+      return;
+    }
+
+    if (endingEndDate < ending.startDate) {
+      setEndingFormError(
+        `A data de encerramento deve ser igual ou posterior à data inicial (${formatCivilDateBR(
+          ending.startDate
+        )}).`
+      );
+      return;
+    }
+
+    setEndingBusy(true);
+    const result = await apiMutate<RecurringExpenseRowItem>(
+      `/api/recurring-expenses/${ending.id}`,
+      'PATCH',
+      {
+        description: ending.description,
+        amount: formatCentsToInput(ending.amountCents),
+        dayOfMonth: ending.dayOfMonth,
+        endDate: endingEndDate,
+        categoryId: ending.categoryId,
+        personId: ending.personId,
+        bankAccountId: ending.bankAccountId,
+      }
+    );
+    setEndingBusy(false);
+
+    if (!result.ok) {
+      if (result.unauthorized) {
+        router.replace('/login');
+        return;
+      }
+      setEndingFormError(result.error);
+      return;
+    }
+
+    const afterCount = result.data?.expensesAfterEndDateCount ?? 0;
+    const closedDescription = ending.description;
+    setEnding(null);
+    setFeedback({
+      type: 'success',
+      message:
+        afterCount > 0
+          ? `"${closedDescription}" encerrada. ${afterCount} ${
+              afterCount === 1
+                ? 'despesa já gerada após essa data foi mantida; exclua-a manualmente se necessário.'
+                : 'despesas já geradas após essa data foram mantidas; exclua-as manualmente se necessário.'
+            }`
+          : `"${closedDescription}" encerrada em ${formatCivilDateBR(
+              endingEndDate
+            )}. As despesas já lançadas foram mantidas.`,
+    });
+    router.refresh();
+  }
+
   const selectableAccounts = bankAccounts.filter(
     (account) => !account.archived || account.id === editing?.bankAccountId
   );
@@ -418,6 +509,12 @@ export function RecurringExpensesClient({
           <span>Nova recorrente</span>
         </button>
       </div>
+
+      <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs leading-relaxed text-slate-600">
+        As despesas recorrentes são criadas automaticamente quando você abre o app,
+        até o fim do ciclo atual. A próxima ocorrência aparece a partir do início do
+        ciclo que a contém.
+      </p>
 
       <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />
 
@@ -530,7 +627,7 @@ export function RecurringExpensesClient({
                         {formatCentsToBRL(item.amountCents)}
                       </td>
                       <td className="px-5 py-3.5">
-                        <div className="flex items-center justify-end gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
                             onClick={() => openEdit(item)}
@@ -539,24 +636,36 @@ export function RecurringExpensesClient({
                             <Pencil className="h-3.5 w-3.5" />
                             <span>Editar</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleActive(item)}
-                            disabled={togglingId !== null}
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 whitespace-nowrap shrink-0"
-                          >
-                            {item.active ? (
-                              <>
-                                <Pause className="h-3.5 w-3.5" />
-                                <span>{isToggling ? 'Pausando...' : 'Pausar'}</span>
-                              </>
-                            ) : (
-                              <>
-                                <Play className="h-3.5 w-3.5" />
-                                <span>{isToggling ? 'Retomando...' : 'Retomar'}</span>
-                              </>
-                            )}
-                          </button>
+                          {item.status !== 'ended' ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleActive(item)}
+                                disabled={togglingId !== null}
+                                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 whitespace-nowrap shrink-0"
+                              >
+                                {item.active ? (
+                                  <>
+                                    <Pause className="h-3.5 w-3.5" />
+                                    <span>{isToggling ? 'Pausando...' : 'Pausar'}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Play className="h-3.5 w-3.5" />
+                                    <span>{isToggling ? 'Retomando...' : 'Retomar'}</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEndModal(item)}
+                                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap shrink-0"
+                              >
+                                <Ban className="h-3.5 w-3.5" />
+                                <span>Encerrar</span>
+                              </button>
+                            </>
+                          ) : null}
                           <button
                             type="button"
                             onClick={() => setDeleting(item)}
@@ -616,37 +725,49 @@ export function RecurringExpensesClient({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => openEdit(item)}
-                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                      className="inline-flex min-h-[40px] min-w-[calc(50%-0.25rem)] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                       <span>Editar</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleActive(item)}
-                      disabled={togglingId !== null}
-                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 disabled:opacity-60"
-                    >
-                      {item.active ? (
-                        <>
-                          <Pause className="h-3.5 w-3.5" />
-                          <span>{isToggling ? 'Pausando...' : 'Pausar'}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Play className="h-3.5 w-3.5" />
-                          <span>{isToggling ? 'Retomando...' : 'Retomar'}</span>
-                        </>
-                      )}
-                    </button>
+                    {item.status !== 'ended' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleActive(item)}
+                          disabled={togglingId !== null}
+                          className="inline-flex min-h-[40px] min-w-[calc(50%-0.25rem)] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 disabled:opacity-60"
+                        >
+                          {item.active ? (
+                            <>
+                              <Pause className="h-3.5 w-3.5" />
+                              <span>{isToggling ? 'Pausando...' : 'Pausar'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="h-3.5 w-3.5" />
+                              <span>{isToggling ? 'Retomando...' : 'Retomar'}</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEndModal(item)}
+                          className="inline-flex min-h-[40px] min-w-[calc(50%-0.25rem)] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                        >
+                          <Ban className="h-3.5 w-3.5" />
+                          <span>Encerrar</span>
+                        </button>
+                      </>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => setDeleting(item)}
-                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700"
+                      className="inline-flex min-h-[40px] min-w-[calc(50%-0.25rem)] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>Excluir</span>
@@ -921,6 +1042,63 @@ export function RecurringExpensesClient({
               </button>
             </div>
           </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={Boolean(ending)}
+        onClose={() => !endingBusy && setEnding(null)}
+        title="Encerrar despesa recorrente"
+        description={ending ? `Modelo: ${ending.description}` : undefined}
+      >
+        {ending ? (
+          <form onSubmit={handleConfirmEnd} className="space-y-4" noValidate>
+            <p className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs leading-relaxed text-slate-700">
+              Nenhuma nova despesa será gerada após esta data. As despesas já
+              lançadas serão mantidas.
+            </p>
+
+            <DatePickerInput
+              key={`recurring-close-${ending.id}-${endingSessionId}`}
+              id="recurring-close-end-date"
+              label="Data de encerramento"
+              value={endingEndDate}
+              minDate={ending.startDate}
+              onChange={(iso) => {
+                setEndingEndDate(iso);
+                setEndingDateError(null);
+                setEndingFormError(null);
+              }}
+              onTextValidityChange={setEndingDateError}
+              clearable={false}
+              variant="form"
+              disabled={endingBusy}
+            />
+
+            {endingFormError ? (
+              <p role="alert" className="text-sm text-red-700">
+                {endingFormError}
+              </p>
+            ) : null}
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setEnding(null)}
+                disabled={endingBusy}
+                className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={endingBusy}
+                className="min-h-[40px] rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
+              >
+                {endingBusy ? 'Encerrando...' : 'Confirmar encerramento'}
+              </button>
+            </div>
+          </form>
         ) : null}
       </Modal>
     </div>

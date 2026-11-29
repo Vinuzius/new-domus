@@ -21,6 +21,7 @@ import {
   type ExpenseSortOption,
 } from '@/lib/domain/schemas';
 import { ServiceError, translateDbError } from './errors';
+import { settingsService } from './settings';
 
 export interface ExpenseListItem {
   id: string;
@@ -504,7 +505,13 @@ const drizzleExpenseRepo: ExpenseRepository = {
   },
 };
 
-export function createExpenseService(repo: ExpenseRepository = drizzleExpenseRepo) {
+export function createExpenseService(
+  repo: ExpenseRepository = drizzleExpenseRepo,
+  resolveCycleStartDay: () => Promise<number> = async () => {
+    const settings = await settingsService.getFinancialSettings();
+    return settings.cycleStartDay;
+  }
+) {
   async function validateRelationships(
     data: {
       categoryId: string;
@@ -690,26 +697,32 @@ export function createExpenseService(repo: ExpenseRepository = drizzleExpenseRep
         throw new ServiceError('VALIDATION', split.error, 400);
       }
 
-      const dates = buildInstallmentDates(
-        parsed.data.firstDate,
-        split.amounts.length
-      );
       const groupId = crypto.randomUUID();
 
-      const rows: InstallmentInsertRow[] = split.amounts.map((amountCents, index) => ({
-        description: parsed.data.description,
-        amountCents,
-        date: dates[index],
-        categoryId: parsed.data.categoryId,
-        personId: parsed.data.personId,
-        bankAccountId: parsed.data.bankAccountId ?? null,
-        installmentGroupId: groupId,
-        installmentNumber: parsed.data.startInstallment + index,
-        installmentCount: parsed.data.installmentCount,
-      }));
-
       try {
-        await validateRelationships(parsed.data);
+        const [, cycleStartDay] = await Promise.all([
+          validateRelationships(parsed.data),
+          resolveCycleStartDay(),
+        ]);
+
+        const dates = buildInstallmentDates(
+          parsed.data.firstDate,
+          split.amounts.length,
+          cycleStartDay
+        );
+
+        const rows: InstallmentInsertRow[] = split.amounts.map((amountCents, index) => ({
+          description: parsed.data.description,
+          amountCents,
+          date: dates[index],
+          categoryId: parsed.data.categoryId,
+          personId: parsed.data.personId,
+          bankAccountId: parsed.data.bankAccountId ?? null,
+          installmentGroupId: groupId,
+          installmentNumber: parsed.data.startInstallment + index,
+          installmentCount: parsed.data.installmentCount,
+        }));
+
         if (repo.insertInstallments) {
           const ids = await repo.insertInstallments(rows);
           return { groupId, ids, count: ids.length };

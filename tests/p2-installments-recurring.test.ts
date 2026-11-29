@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildInstallmentDates,
   clampDayToMonth,
@@ -17,6 +17,7 @@ import {
   recurringExpenseFormSchema,
   recurringExpenseUpdateFormSchema,
 } from '@/lib/domain/schemas';
+import { getDatabaseUrl } from '@/lib/env';
 import { createCategoryService } from '@/lib/services/categories';
 import {
   createExpenseService,
@@ -146,32 +147,51 @@ describe('P2.1 — Parcelamento (valores, datas e exclusão em 3 modos)', () => 
     ).toBe(false);
   });
 
-  it('calcula datas das parcelas com clamp a partir do dia original e respeita ano bissexto', () => {
+  it('calcula datas das parcelas alinhadas ao ciclo financeiro e respeita virada de ano', () => {
     expect(clampDayToMonth(2026, 2, 31)).toBe('2026-02-28');
     expect(clampDayToMonth(2024, 2, 31)).toBe('2024-02-29');
 
-    expect(buildInstallmentDates('2026-01-31', 4)).toEqual([
+    // cycle_start_day = 1: primeira mantém data informada; seguintes caem no dia 1
+    expect(buildInstallmentDates('2026-01-31', 4, 1)).toEqual([
       '2026-01-31',
-      '2026-02-28',
-      '2026-03-31',
-      '2026-04-30',
+      '2026-02-01',
+      '2026-03-01',
+      '2026-04-01',
     ]);
 
-    expect(buildInstallmentDates('2024-01-31', 3)).toEqual([
-      '2024-01-31',
-      '2024-02-29',
-      '2024-03-31',
+    // cycle_start_day = 4 com data 15/11 (dentro do ciclo de novembro)
+    expect(buildInstallmentDates('2026-11-15', 3, 4)).toEqual([
+      '2026-11-15',
+      '2026-12-04',
+      '2027-01-04',
     ]);
 
-    expect(buildInstallmentDates('2026-11-28', 3)).toEqual([
-      '2026-11-28',
-      '2026-12-28',
-      '2027-01-28',
+    // cycle_start_day = 4 com data 02/11 (ainda ciclo de outubro -> segunda em 04/11)
+    expect(buildInstallmentDates('2026-11-02', 3, 4)).toEqual([
+      '2026-11-02',
+      '2026-11-04',
+      '2026-12-04',
+    ]);
+
+    // Virada de ano no ciclo de dezembro e antes do dia de corte em janeiro
+    expect(buildInstallmentDates('2026-12-10', 3, 4)).toEqual([
+      '2026-12-10',
+      '2027-01-04',
+      '2027-02-04',
+    ]);
+    expect(buildInstallmentDates('2027-01-02', 2, 4)).toEqual([
+      '2027-01-02',
+      '2027-01-04',
     ]);
   });
 
-  it('formata descrição de parcela apenas na apresentação', () => {
+  it('formata descrição de parcela com ou sem sufixo conforme contexto', () => {
     expect(formatExpenseDescription('Notebook', 2, 3)).toBe('Notebook (2/3)');
+    expect(
+      formatExpenseDescription('Notebook', 2, 3, {
+        includeInstallmentSuffix: false,
+      })
+    ).toBe('Notebook');
     expect(formatExpenseDescription('Aluguel', null, null)).toBe('Aluguel');
   });
 
@@ -263,9 +283,10 @@ describe('P2.1 — Parcelamento (valores, datas e exclusão em 3 modos)', () => 
       },
     };
 
-    const service = createExpenseService(repo);
+    const service = createExpenseService(repo, async () => 1);
+    const serviceCycle4 = createExpenseService(repo, async () => 4);
 
-    // Criar grupo A com parcela inicial 2/4 (gera 2/4, 3/4, 4/4)
+    // Criar grupo A com parcela inicial 2/4 (gera 2/4, 3/4, 4/4) no ciclo padrão (dia 1)
     const createdA = await service.createInstallments({
       description: 'Geladeira',
       amountCents: 10000,
@@ -289,9 +310,28 @@ describe('P2.1 — Parcelamento (valores, datas e exclusão em 3 modos)', () => 
     expect(createdARows.map((r) => r.amountCents)).toEqual([3334, 3333, 3333]);
     expect(createdARows.map((r) => r.date)).toEqual([
       '2026-01-31',
-      '2026-02-28',
-      '2026-03-31',
+      '2026-02-01',
+      '2026-03-01',
     ]);
+
+    // Parcela inicial > 1 com cycle_start_day = 4
+    const createdCycle4 = await serviceCycle4.createInstallments({
+      description: 'Fogão',
+      amountCents: 9000,
+      amountMode: 'total',
+      installmentCount: 4,
+      startInstallment: 2,
+      firstDate: '2026-11-15',
+      categoryId: CAT_1,
+      personId: PERSON_1,
+      bankAccountId: ACC_ACTIVE,
+    });
+    expect(
+      createdCycle4.ids.map((id) => rows.get(id)!.date)
+    ).toEqual(['2026-11-15', '2026-12-04', '2027-01-04']);
+    expect(
+      createdCycle4.ids.map((id) => rows.get(id)!.installmentNumber)
+    ).toEqual([2, 3, 4]);
 
     // Excluir "só esta" (3/4)
     const delSingle = await service.remove(createdA.ids[1], 'single');
@@ -335,6 +375,7 @@ describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e
   function createInMemoryRecurringSetup() {
     let recSeq = 1;
     let expSeq = 1;
+    let generateCalls = 0;
     const recurringStore = new Map<string, RecurringExpenseRecord>();
     const generatedExpenses: Array<{
       id: string;
@@ -348,8 +389,24 @@ describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e
       async listAll() {
         return Array.from(recurringStore.values());
       },
+      async listActiveGenerationCandidates() {
+        return Array.from(recurringStore.values())
+          .filter((model) => model.active)
+          .map((model) => ({
+            id: model.id,
+            startDate: model.startDate,
+            endDate: model.endDate,
+            dayOfMonth: model.dayOfMonth,
+            lastGeneratedDate: model.lastGeneratedDate,
+          }));
+      },
       async findById(id) {
         return recurringStore.get(id) ?? null;
+      },
+      async countGeneratedAfterDate(id, afterDate) {
+        return generatedExpenses.filter(
+          (exp) => exp.recurringExpenseId === id && exp.date > afterDate
+        ).length;
       },
       async categoryExists(id) {
         return id === CAT_1;
@@ -436,6 +493,7 @@ describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e
         return existed;
       },
       async generateDueOccurrences(upToDate) {
+        generateCalls += 1;
         let generatedCount = 0;
         let processedModels = 0;
 
@@ -480,7 +538,12 @@ describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e
     };
 
     const service = createRecurringExpenseService(repo, async () => '2026-04-30');
-    return { service, recurringStore, generatedExpenses };
+    return {
+      service,
+      recurringStore,
+      generatedExpenses,
+      getGenerateCalls: () => generateCalls,
+    };
   }
 
   it('gera retroativamente com idempotência, respeita dia 31 e não recria ocorrência excluída', async () => {
@@ -751,22 +814,166 @@ describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e
       updatedAt: new Date(),
     };
 
-    expect(computeRecurringMetadata(base)).toEqual({
+    expect(computeRecurringMetadata(base, '2026-03-15')).toEqual({
       status: 'active',
       nextOccurrenceDate: '2026-04-10',
     });
 
-    expect(computeRecurringMetadata({ ...base, active: false })).toEqual({
+    expect(
+      computeRecurringMetadata({ ...base, active: false }, '2026-03-15')
+    ).toEqual({
       status: 'paused',
       nextOccurrenceDate: null,
     });
 
     expect(
-      computeRecurringMetadata({ ...base, endDate: '2026-03-20' })
+      computeRecurringMetadata({ ...base, endDate: '2026-03-20' }, '2026-03-25')
     ).toEqual({
       status: 'ended',
       nextOccurrenceDate: null,
     });
+
+    expect(
+      computeRecurringMetadata(
+        { ...base, active: false, endDate: '2026-03-20' },
+        '2026-03-25'
+      )
+    ).toEqual({
+      status: 'ended',
+      nextOccurrenceDate: null,
+    });
+  });
+
+  it('encerra recorrência gravando end_date, preservando anteriores, bloqueando futuras e contando já geradas após a data', async () => {
+    const { service, recurringStore, generatedExpenses } =
+      createInMemoryRecurringSetup();
+
+    const created = await service.create(
+      {
+        description: 'Plano de Saúde',
+        amountCents: 80000,
+        startDate: '2026-01-10',
+        endDate: null,
+        categoryId: CAT_1,
+        personId: PERSON_1,
+        bankAccountId: ACC_ACTIVE,
+      },
+      '2026-04-30'
+    );
+    expect(generatedExpenses.map((e) => e.date)).toEqual([
+      '2026-01-10',
+      '2026-02-10',
+      '2026-03-10',
+      '2026-04-10',
+    ]);
+
+    const ended = await service.update(created.item.id, {
+      description: 'Plano de Saúde',
+      amountCents: 80000,
+      dayOfMonth: 10,
+      endDate: '2026-02-20',
+      categoryId: CAT_1,
+      personId: PERSON_1,
+      bankAccountId: ACC_ACTIVE,
+    });
+
+    expect(recurringStore.get(created.item.id)?.endDate).toBe('2026-02-20');
+    expect(ended.expensesAfterEndDateCount).toBe(2);
+    expect(generatedExpenses.map((e) => e.date)).toEqual([
+      '2026-01-10',
+      '2026-02-10',
+      '2026-03-10',
+      '2026-04-10',
+    ]);
+
+    // Nenhuma nova despesa é gerada após a data de encerramento
+    const afterEnd = await service.ensureRecurringExpenses('2026-07-31');
+    expect(afterEnd.generatedCount).toBe(0);
+    expect(generatedExpenses).toHaveLength(4);
+  });
+
+  it('evita abrir transação quando não há pendência e gera normalmente com idempotência quando há', async () => {
+    const { service, generatedExpenses, getGenerateCalls } =
+      createInMemoryRecurringSetup();
+
+    // Sem modelos cadastrados: não abre transação
+    const emptyRun = await service.ensureRecurringExpenses('2026-04-30');
+    expect(emptyRun).toEqual({
+      generatedCount: 0,
+      processedModels: 0,
+      upToDate: '2026-04-30',
+    });
+    expect(getGenerateCalls()).toBe(0);
+
+    // Cria modelo -> abre transação na criação (1 chamada)
+    await service.create(
+      {
+        description: 'Seguro',
+        amountCents: 15000,
+        startDate: '2026-01-15',
+        endDate: null,
+        categoryId: CAT_1,
+        personId: PERSON_1,
+        bankAccountId: null,
+      },
+      '2026-04-30'
+    );
+    expect(getGenerateCalls()).toBe(1);
+    expect(generatedExpenses).toHaveLength(4);
+
+    // Visitas repetidas no mesmo ciclo não abrem transação
+    const idleRun1 = await service.ensureRecurringExpenses('2026-04-30');
+    const idleRun2 = await service.ensureRecurringExpenses('2026-04-30');
+    expect(idleRun1.generatedCount).toBe(0);
+    expect(idleRun2.generatedCount).toBe(0);
+    expect(getGenerateCalls()).toBe(1);
+
+    // Ao virar para o ciclo seguinte, detecta pendência e abre transação uma única vez
+    const mayRun = await service.ensureRecurringExpenses('2026-05-31');
+    expect(mayRun.generatedCount).toBe(1);
+    expect(getGenerateCalls()).toBe(2);
+    expect(generatedExpenses.map((e) => e.date)).toContain('2026-05-15');
+
+    // Nova visita em maio volta a pular transação
+    const mayIdle = await service.ensureRecurringExpenses('2026-05-31');
+    expect(mayIdle.generatedCount).toBe(0);
+    expect(getGenerateCalls()).toBe(2);
+  });
+});
+
+describe('P2.1b — Aviso do Transaction Pooler em lib/env.ts', () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    globalThis.__domusPoolerPortWarned = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('emite console.warn uma única vez em produção quando DATABASE_URL usa porta 6543', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Object.assign(process.env, {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@pooler.supabase.com:6543/postgres',
+    });
+    globalThis.__domusPoolerPortWarned = undefined;
+
+    expect(getDatabaseUrl()).toContain(':6543/');
+    expect(getDatabaseUrl()).toContain(':6543/');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toContain('porta 6543');
+  });
+
+  it('não emite aviso quando DATABASE_URL usa Session Pooler (porta 5432)', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Object.assign(process.env, {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@pooler.supabase.com:5432/postgres',
+    });
+    globalThis.__domusPoolerPortWarned = undefined;
+
+    expect(getDatabaseUrl()).toContain(':5432/');
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 });
 
