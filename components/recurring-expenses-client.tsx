@@ -31,9 +31,13 @@ import {
 } from '@/lib/domain/schemas';
 import type { RecurringExpenseStatus } from '@/lib/services/recurring-expenses';
 import { DatePickerInput } from './date-picker-input';
-import type { SelectOptionItem } from './expenses-client';
 import { FeedbackBanner, type FeedbackState } from './feedback-banner';
 import { Modal } from './modal';
+import {
+  ExpenseClassificationFields,
+  mergeQuickCreatedOption,
+  type SelectOptionItem,
+} from './quick-create-entity-modal';
 
 export interface RecurringExpenseRowItem {
   id: string;
@@ -112,6 +116,27 @@ export function RecurringExpensesClient({
     setItems(initialItems);
   }
 
+  const [prevCategories, setPrevCategories] = useState(categories);
+  const [localCategories, setLocalCategories] = useState(categories);
+  if (prevCategories !== categories) {
+    setPrevCategories(categories);
+    setLocalCategories(categories);
+  }
+
+  const [prevPeople, setPrevPeople] = useState(people);
+  const [localPeople, setLocalPeople] = useState(people);
+  if (prevPeople !== people) {
+    setPrevPeople(people);
+    setLocalPeople(people);
+  }
+
+  const [prevBankAccounts, setPrevBankAccounts] = useState(bankAccounts);
+  const [localBankAccounts, setLocalBankAccounts] = useState(bankAccounts);
+  if (prevBankAccounts !== bankAccounts) {
+    setPrevBankAccounts(bankAccounts);
+    setLocalBankAccounts(bankAccounts);
+  }
+
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [formSessionId, setFormSessionId] = useState(0);
@@ -130,6 +155,7 @@ export function RecurringExpensesClient({
   const [bankAccountId, setBankAccountId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
 
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [ending, setEnding] = useState<RecurringExpenseRowItem | null>(null);
@@ -141,8 +167,8 @@ export function RecurringExpensesClient({
   const [deleting, setDeleting] = useState<RecurringExpenseRowItem | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  const missingDependencies = categories.length === 0 || people.length === 0;
-  const activeAccounts = bankAccounts.filter((account) => !account.archived);
+  const missingDependencies = localCategories.length === 0 || localPeople.length === 0;
+  const activeAccounts = localBankAccounts.filter((account) => !account.archived);
   const amountDisplay =
     amountCents === null ? '' : formatCentsToInput(amountCents);
 
@@ -171,9 +197,9 @@ export function RecurringExpensesClient({
     setEndDate('');
     setEndDateError(null);
     setDayOfMonthInput('1');
-    setCategoryId(categories[0]?.id ?? '');
-    setPersonId(resolveDefaultPersonId(people));
-    setBankAccountId(resolveDefaultBankAccountId(bankAccounts));
+    setCategoryId(localCategories[0]?.id ?? '');
+    setPersonId(resolveDefaultPersonId(localPeople));
+    setBankAccountId(resolveDefaultBankAccountId(localBankAccounts));
     setFormError(null);
     setFormOpen(true);
   }
@@ -478,7 +504,7 @@ export function RecurringExpensesClient({
     router.refresh();
   }
 
-  const selectableAccounts = bankAccounts.filter(
+  const selectableAccounts = localBankAccounts.filter(
     (account) => !account.archived || account.id === editing?.bankAccountId
   );
 
@@ -526,7 +552,7 @@ export function RecurringExpensesClient({
             menos uma opção nos links abaixo:
           </p>
           <div className="mt-3 flex flex-wrap gap-3">
-            {categories.length === 0 ? (
+            {localCategories.length === 0 ? (
               <Link
                 href="/categorias"
                 className="inline-flex min-h-[38px] items-center rounded-lg border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50"
@@ -534,7 +560,7 @@ export function RecurringExpensesClient({
                 Cadastrar categoria
               </Link>
             ) : null}
-            {people.length === 0 ? (
+            {localPeople.length === 0 ? (
               <Link
                 href="/pessoas"
                 className="inline-flex min-h-[38px] items-center rounded-lg border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50"
@@ -782,7 +808,7 @@ export function RecurringExpensesClient({
 
       <Modal
         open={formOpen}
-        onClose={() => !saving && setFormOpen(false)}
+        onClose={() => !saving && !quickCreateOpen && setFormOpen(false)}
         title={editing ? 'Editar despesa recorrente' : 'Nova despesa recorrente'}
         description={
           editing
@@ -905,80 +931,31 @@ export function RecurringExpensesClient({
             disabled={saving}
           />
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="recurring-category"
-                className="block text-sm font-medium text-slate-800"
-              >
-                Categoria
-              </label>
-              <select
-                id="recurring-category"
-                value={categoryId}
-                onChange={(e) => setCategoryId(e.target.value)}
-                disabled={saving}
-                className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
-              >
-                {categories.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label
-                htmlFor="recurring-person"
-                className="block text-sm font-medium text-slate-800"
-              >
-                Responsável
-              </label>
-              <select
-                id="recurring-person"
-                value={personId}
-                onChange={(e) => setPersonId(e.target.value)}
-                disabled={saving}
-                className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
-              >
-                {people.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="recurring-account"
-              className="block text-sm font-medium text-slate-800"
-            >
-              Conta bancária <span className="font-normal text-slate-500">(opcional)</span>
-            </label>
-            <select
-              id="recurring-account"
-              value={bankAccountId}
-              onChange={(e) => setBankAccountId(e.target.value)}
-              disabled={saving}
-              className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
-            >
-              <option value="">Sem conta vinculada</option>
-              {selectableAccounts.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                  {item.archived ? ' (arquivada)' : ''}
-                </option>
-              ))}
-            </select>
-            {activeAccounts.length === 0 && selectableAccounts.length === 0 ? (
-              <p className="mt-1 text-xs text-slate-500">
-                Nenhuma conta ativa cadastrada.
-              </p>
-            ) : null}
-          </div>
+          <ExpenseClassificationFields
+            idPrefix="recurring"
+            categories={localCategories}
+            people={localPeople}
+            selectableAccounts={selectableAccounts}
+            activeAccountsCount={activeAccounts.length}
+            categoryId={categoryId}
+            onCategoryChange={setCategoryId}
+            personId={personId}
+            onPersonChange={setPersonId}
+            bankAccountId={bankAccountId}
+            onBankAccountChange={setBankAccountId}
+            onCategoryCreated={(created) =>
+              setLocalCategories((prev) => mergeQuickCreatedOption(prev, created))
+            }
+            onPersonCreated={(created) =>
+              setLocalPeople((prev) => mergeQuickCreatedOption(prev, created))
+            }
+            onBankAccountCreated={(created) =>
+              setLocalBankAccounts((prev) => mergeQuickCreatedOption(prev, created))
+            }
+            disabled={saving}
+            emptyAccountsHint="Nenhuma conta ativa cadastrada. Você pode registrar sem conta ou criar uma agora."
+            onQuickCreateOpenChange={setQuickCreateOpen}
+          />
 
           {formError ? (
             <p role="alert" className="text-sm text-red-700">

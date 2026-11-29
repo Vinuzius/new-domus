@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   CalendarClock,
+  Download,
   Pencil,
   Plus,
   ReceiptText,
@@ -43,6 +44,13 @@ import {
 import { DatePickerInput } from './date-picker-input';
 import { FeedbackBanner, type FeedbackState } from './feedback-banner';
 import { Modal } from './modal';
+import {
+  ExpenseClassificationFields,
+  mergeQuickCreatedOption,
+  type SelectOptionItem,
+} from './quick-create-entity-modal';
+
+export type { SelectOptionItem };
 
 export interface ExpenseRowItem {
   id: string;
@@ -63,13 +71,6 @@ export interface ExpenseRowItem {
 }
 
 type ExpenseEntryType = 'single' | 'installment' | 'recurring';
-
-export interface SelectOptionItem {
-  id: string;
-  name: string;
-  archived?: boolean;
-  isDefault?: boolean;
-}
 
 export interface ExpenseFilterState {
   q: string;
@@ -133,11 +134,33 @@ export function ExpensesClient({
     setFilteredTotalCents(initialFilteredTotalCents);
   }
 
+  const [prevCategories, setPrevCategories] = useState(categories);
+  const [localCategories, setLocalCategories] = useState(categories);
+  if (prevCategories !== categories) {
+    setPrevCategories(categories);
+    setLocalCategories(categories);
+  }
+
+  const [prevPeople, setPrevPeople] = useState(people);
+  const [localPeople, setLocalPeople] = useState(people);
+  if (prevPeople !== people) {
+    setPrevPeople(people);
+    setLocalPeople(people);
+  }
+
+  const [prevBankAccounts, setPrevBankAccounts] = useState(bankAccounts);
+  const [localBankAccounts, setLocalBankAccounts] = useState(bankAccounts);
+  if (prevBankAccounts !== bankAccounts) {
+    setPrevBankAccounts(bankAccounts);
+    setLocalBankAccounts(bankAccounts);
+  }
+
   const [filters, setFilters] = useState<ExpenseFilterState>(initialFilters);
   const [searchInput, setSearchInput] = useState(initialFilters.q);
   const [filterDateError, setFilterDateError] = useState<string | null>(null);
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -170,6 +193,7 @@ export function ExpensesClient({
   const [bankAccountId, setBankAccountId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
 
   const amountDisplay =
     amountCents === null ? '' : formatCentsToInput(amountCents);
@@ -193,8 +217,8 @@ export function ExpensesClient({
   const [deleteScope, setDeleteScope] = useState<ExpenseDeleteScope>('single');
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  const missingDependencies = categories.length === 0 || people.length === 0;
-  const activeAccounts = bankAccounts.filter((account) => !account.archived);
+  const missingDependencies = localCategories.length === 0 || localPeople.length === 0;
+  const activeAccounts = localBankAccounts.filter((account) => !account.archived);
 
   const hasActiveFilters = Boolean(
     filters.q.trim() ||
@@ -326,11 +350,65 @@ export function ExpensesClient({
     setAmountMode('installment');
     setRecurringEndDate('');
     setRecurringEndDateError(null);
-    setCategoryId(categories[0]?.id ?? '');
-    setPersonId(resolveDefaultPersonId(people));
-    setBankAccountId(resolveDefaultBankAccountId(bankAccounts));
+    setCategoryId(localCategories[0]?.id ?? '');
+    setPersonId(resolveDefaultPersonId(localPeople));
+    setBankAccountId(resolveDefaultBankAccountId(localBankAccounts));
     setFormError(null);
     setFormOpen(true);
+  }
+
+  async function handleExportCsv() {
+    if (exporting) return;
+    setExporting(true);
+
+    try {
+      const query = buildQueryParams(filters);
+      const response = await fetch(
+        `/api/expenses/export${query ? `?${query}` : ''}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+        }
+      );
+
+      if (response.status === 401) {
+        router.replace('/login');
+        return;
+      }
+
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        setFeedback({
+          type: 'error',
+          message: payload?.error ?? 'Não foi possível exportar as despesas em CSV.',
+        });
+        return;
+      }
+
+      const blob = await response.blob();
+      const disposition = response.headers.get('Content-Disposition') ?? '';
+      const filenameMatch = /filename="([^"]+)"/.exec(disposition);
+      const filename =
+        filenameMatch?.[1] ?? `domus-despesas-${getTodayCivilDate()}.csv`;
+
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      setFeedback({
+        type: 'error',
+        message: 'Erro de conexão ao exportar despesas em CSV.',
+      });
+    } finally {
+      setExporting(false);
+    }
   }
 
   function openEdit(expense: ExpenseRowItem) {
@@ -585,7 +663,7 @@ export function ExpensesClient({
     router.refresh();
   }
 
-  const selectableAccounts = bankAccounts.filter(
+  const selectableAccounts = localBankAccounts.filter(
     (account) => !account.archived || account.id === editing?.bankAccountId
   );
 
@@ -601,15 +679,27 @@ export function ExpensesClient({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          disabled={missingDependencies}
-          className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Nova despesa</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={exporting}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+          >
+            <Download className="h-4 w-4" />
+            <span>{exporting ? 'Exportando...' : 'Exportar CSV'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openCreate}
+            disabled={missingDependencies}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Nova despesa</span>
+          </button>
+        </div>
       </div>
 
       <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />
@@ -622,7 +712,7 @@ export function ExpensesClient({
             pelo menos uma opção nos links abaixo:
           </p>
           <div className="mt-3 flex flex-wrap gap-3">
-            {categories.length === 0 ? (
+            {localCategories.length === 0 ? (
               <Link
                 href="/categorias"
                 className="inline-flex min-h-[38px] items-center rounded-lg border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50"
@@ -630,7 +720,7 @@ export function ExpensesClient({
                 Cadastrar categoria
               </Link>
             ) : null}
-            {people.length === 0 ? (
+            {localPeople.length === 0 ? (
               <Link
                 href="/pessoas"
                 className="inline-flex min-h-[38px] items-center rounded-lg border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50"
@@ -740,7 +830,7 @@ export function ExpensesClient({
                 className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
               >
                 <option value="">Todas as categorias</option>
-                {categories.map((item) => (
+                {localCategories.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name}
                   </option>
@@ -764,7 +854,7 @@ export function ExpensesClient({
                 className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
               >
                 <option value="">Todos os responsáveis</option>
-                {people.map((item) => (
+                {localPeople.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name}
                   </option>
@@ -788,7 +878,7 @@ export function ExpensesClient({
                 className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
               >
                 <option value="">Todas as contas</option>
-                {bankAccounts.map((item) => (
+                {localBankAccounts.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name}
                     {item.archived ? ' (arquivada)' : ''}
@@ -1090,7 +1180,7 @@ export function ExpensesClient({
 
       <Modal
         open={formOpen}
-        onClose={() => !saving && setFormOpen(false)}
+        onClose={() => !saving && !quickCreateOpen && setFormOpen(false)}
         title={editing ? 'Editar despesa' : 'Nova despesa'}
         description="Preencha os dados da despesa. Valores são salvos exatamente em centavos."
       >
@@ -1393,81 +1483,31 @@ export function ExpensesClient({
             </div>
           ) : null}
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="expense-category"
-                className="block text-sm font-medium text-slate-800"
-              >
-                Categoria
-              </label>
-              <select
-                id="expense-category"
-                value={categoryId}
-                onChange={(e) => setCategoryId(e.target.value)}
-                disabled={saving}
-                className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
-              >
-                {categories.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label
-                htmlFor="expense-person"
-                className="block text-sm font-medium text-slate-800"
-              >
-                Responsável
-              </label>
-              <select
-                id="expense-person"
-                value={personId}
-                onChange={(e) => setPersonId(e.target.value)}
-                disabled={saving}
-                className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
-              >
-                {people.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="expense-account"
-              className="block text-sm font-medium text-slate-800"
-            >
-              Conta bancária <span className="font-normal text-slate-500">(opcional)</span>
-            </label>
-            <select
-              id="expense-account"
-              value={bankAccountId}
-              onChange={(e) => setBankAccountId(e.target.value)}
-              disabled={saving}
-              className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
-            >
-              <option value="">Sem conta vinculada</option>
-              {selectableAccounts.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                  {item.archived ? ' (arquivada)' : ''}
-                </option>
-              ))}
-            </select>
-            {activeAccounts.length === 0 && selectableAccounts.length === 0 ? (
-              <p className="mt-1 text-xs text-slate-500">
-                Nenhuma conta ativa cadastrada. Você pode registrar sem conta ou criar
-                uma na aba Contas.
-              </p>
-            ) : null}
-          </div>
+          <ExpenseClassificationFields
+            idPrefix="expense"
+            categories={localCategories}
+            people={localPeople}
+            selectableAccounts={selectableAccounts}
+            activeAccountsCount={activeAccounts.length}
+            categoryId={categoryId}
+            onCategoryChange={setCategoryId}
+            personId={personId}
+            onPersonChange={setPersonId}
+            bankAccountId={bankAccountId}
+            onBankAccountChange={setBankAccountId}
+            onCategoryCreated={(created) =>
+              setLocalCategories((prev) => mergeQuickCreatedOption(prev, created))
+            }
+            onPersonCreated={(created) =>
+              setLocalPeople((prev) => mergeQuickCreatedOption(prev, created))
+            }
+            onBankAccountCreated={(created) =>
+              setLocalBankAccounts((prev) => mergeQuickCreatedOption(prev, created))
+            }
+            disabled={saving}
+            emptyAccountsHint="Nenhuma conta ativa cadastrada. Você pode registrar sem conta ou criar uma agora."
+            onQuickCreateOpenChange={setQuickCreateOpen}
+          />
 
           {formError ? (
             <p role="alert" className="text-sm text-red-700">

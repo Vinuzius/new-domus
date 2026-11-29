@@ -18,9 +18,24 @@ import {
   recurringExpenseUpdateFormSchema,
 } from '@/lib/domain/schemas';
 import { getDatabaseUrl } from '@/lib/env';
+import type { NewDeletedRecordRow } from '@/db/schema';
+import {
+  QUICK_CREATE_OPTION_VALUE,
+  mergeQuickCreatedOption,
+  type SelectOptionItem,
+} from '@/components/quick-create-entity-modal';
+import {
+  archiveDeletedRecords,
+  buildDeletedExpensePayload,
+  buildDeletedRecurringExpensePayload,
+  type DeletedExpensePayload,
+  type DeletedRecurringExpensePayload,
+} from '@/lib/services/deleted-records';
 import { createCategoryService } from '@/lib/services/categories';
 import {
+  buildExpensesCsv,
   createExpenseService,
+  type ExpenseListItem,
   type ExpenseRepository,
   type InstallmentInsertRow,
 } from '@/lib/services/expenses';
@@ -199,8 +214,9 @@ describe('P2.1 — Parcelamento (valores, datas e exclusão em 3 modos)', () => 
     let seq = 1;
     const rows = new Map<
       string,
-      InstallmentInsertRow & { id: string }
+      InstallmentInsertRow & { id: string; createdAt: Date; updatedAt: Date }
     >();
+    const archivedRows: NewDeletedRecordRow[] = [];
 
     const repo: ExpenseRepository = {
       async listAll() {
@@ -245,9 +261,10 @@ describe('P2.1 — Parcelamento (valores, datas e exclusão em 3 modos)', () => 
       },
       async insertInstallments(inputRows) {
         const ids: string[] = [];
+        const now = new Date();
         for (const item of inputRows) {
           const id = makeUuid(seq++);
-          rows.set(id, { ...item, id });
+          rows.set(id, { ...item, id, createdAt: now, updatedAt: now });
           ids.push(id);
         }
         return ids;
@@ -256,30 +273,87 @@ describe('P2.1 — Parcelamento (valores, datas e exclusão em 3 modos)', () => 
         return true;
       },
       async deleteById(id) {
+        const row = rows.get(id);
+        if (!row) return false;
+        await archiveDeletedRecords(
+          async (entries) => {
+            archivedRows.push(...entries);
+          },
+          [
+            {
+              entityType: 'expense',
+              entityId: row.id,
+              deleteScope: 'single',
+              payload: buildDeletedExpensePayload(
+                { ...row, bankAccountId: row.bankAccountId ?? null, recurringExpenseId: null },
+                {
+                  categoryName: 'Moradia',
+                  personName: 'Eu',
+                  bankAccountName: row.bankAccountId ? 'Conta' : null,
+                }
+              ),
+            },
+          ]
+        );
         return rows.delete(id);
       },
       async deleteByGroupFrom(groupId, fromNum) {
-        let deleted = 0;
-        for (const [id, row] of rows.entries()) {
-          if (
+        const targets = Array.from(rows.values()).filter(
+          (row) =>
             row.installmentGroupId === groupId &&
             row.installmentNumber >= fromNum
-          ) {
-            rows.delete(id);
-            deleted += 1;
-          }
+        );
+        if (targets.length === 0) return 0;
+        await archiveDeletedRecords(
+          async (entries) => {
+            archivedRows.push(...entries);
+          },
+          targets.map((row) => ({
+            entityType: 'expense' as const,
+            entityId: row.id,
+            deleteScope: 'following' as const,
+            payload: buildDeletedExpensePayload(
+              { ...row, bankAccountId: row.bankAccountId ?? null, recurringExpenseId: null },
+              {
+                categoryName: 'Moradia',
+                personName: 'Eu',
+                bankAccountName: row.bankAccountId ? 'Conta' : null,
+              }
+            ),
+          }))
+        );
+        for (const target of targets) {
+          rows.delete(target.id);
         }
-        return deleted;
+        return targets.length;
       },
       async deleteByGroup(groupId) {
-        let deleted = 0;
-        for (const [id, row] of rows.entries()) {
-          if (row.installmentGroupId === groupId) {
-            rows.delete(id);
-            deleted += 1;
-          }
+        const targets = Array.from(rows.values()).filter(
+          (row) => row.installmentGroupId === groupId
+        );
+        if (targets.length === 0) return 0;
+        await archiveDeletedRecords(
+          async (entries) => {
+            archivedRows.push(...entries);
+          },
+          targets.map((row) => ({
+            entityType: 'expense' as const,
+            entityId: row.id,
+            deleteScope: 'all' as const,
+            payload: buildDeletedExpensePayload(
+              { ...row, bankAccountId: row.bankAccountId ?? null, recurringExpenseId: null },
+              {
+                categoryName: 'Moradia',
+                personName: 'Eu',
+                bankAccountName: row.bankAccountId ? 'Conta' : null,
+              }
+            ),
+          }))
+        );
+        for (const target of targets) {
+          rows.delete(target.id);
         }
-        return deleted;
+        return targets.length;
       },
     };
 
@@ -368,15 +442,19 @@ describe('P2.1 — Parcelamento (valores, datas e exclusão em 3 modos)', () => 
     expect(rows.has(createdB.ids[1])).toBe(false);
     // Grupo A não foi afetado
     expect(rows.has(createdA.ids[0])).toBe(true);
+    expect(archivedRows).toHaveLength(5);
   });
 });
 
 describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e integridade)', () => {
-  function createInMemoryRecurringSetup() {
+  function createInMemoryRecurringSetup(options?: {
+    archiveShouldFail?: boolean;
+  }) {
     let recSeq = 1;
     let expSeq = 1;
     let generateCalls = 0;
     const recurringStore = new Map<string, RecurringExpenseRecord>();
+    const archivedRecords: NewDeletedRecordRow[] = [];
     const generatedExpenses: Array<{
       id: string;
       recurringExpenseId: string | null;
@@ -482,6 +560,30 @@ describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e
         return updated;
       },
       async deleteById(id) {
+        const existing = recurringStore.get(id);
+        if (!existing) return false;
+
+        await archiveDeletedRecords(
+          async (entries) => {
+            if (options?.archiveShouldFail) {
+              throw new Error('Falha simulada ao gravar auditoria de exclusão.');
+            }
+            archivedRecords.push(...entries);
+          },
+          [
+            {
+              entityType: 'recurring_expense',
+              entityId: existing.id,
+              deleteScope: null,
+              payload: buildDeletedRecurringExpensePayload(existing, {
+                categoryName: existing.categoryName,
+                personName: existing.personName,
+                bankAccountName: existing.bankAccountName,
+              }),
+            },
+          ]
+        );
+
         const existed = recurringStore.delete(id);
         if (existed) {
           for (const exp of generatedExpenses) {
@@ -542,6 +644,7 @@ describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e
       service,
       recurringStore,
       generatedExpenses,
+      archivedRecords,
       getGenerateCalls: () => generateCalls,
     };
   }
@@ -1032,5 +1135,486 @@ describe('P2.1 — Schemas Zod de parcelamento e recorrência', () => {
     expect(expenseDeleteScopeSchema.safeParse('following').success).toBe(true);
     expect(expenseDeleteScopeSchema.safeParse('invalid').success).toBe(false);
     expect(recurringExpenseActiveSchema.safeParse({ active: false }).success).toBe(true);
+  });
+});
+
+describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e cadastro rápido', () => {
+  function createAuditedExpenseStore(options?: { archiveShouldFail?: boolean }) {
+    let seq = 1;
+    const rows = new Map<
+      string,
+      {
+        id: string;
+        description: string;
+        amountCents: number;
+        date: string;
+        categoryId: string;
+        personId: string;
+        bankAccountId: string | null;
+        installmentGroupId: string | null;
+        installmentNumber: number | null;
+        installmentCount: number | null;
+        recurringExpenseId: string | null;
+        createdAt: Date;
+        updatedAt: Date;
+      }
+    >();
+    const archived: NewDeletedRecordRow[] = [];
+
+    async function writeArchive(entries: NewDeletedRecordRow[]) {
+      if (options?.archiveShouldFail) {
+        throw new Error('Falha simulada ao gravar deleted_records.');
+      }
+      archived.push(...entries);
+    }
+
+    const repo: ExpenseRepository = {
+      async listAll() {
+        return [];
+      },
+      async listFiltered() {
+        return [];
+      },
+      async getMonthlySummaryRaw() {
+        return {
+          totalCents: 0,
+          expenseCount: 0,
+          largestExpense: null,
+          byCategory: [],
+          recentExpenses: [],
+        };
+      },
+      async findById(id) {
+        const row = rows.get(id);
+        return row
+          ? {
+              id: row.id,
+              bankAccountId: row.bankAccountId,
+              installmentGroupId: row.installmentGroupId,
+              installmentNumber: row.installmentNumber,
+              installmentCount: row.installmentCount,
+              recurringExpenseId: row.recurringExpenseId,
+            }
+          : null;
+      },
+      async categoryExists(id) {
+        return id === CAT_1;
+      },
+      async personExists(id) {
+        return id === PERSON_1;
+      },
+      async findBankAccount(id) {
+        return id === ACC_ACTIVE ? { id: ACC_ACTIVE, archived: false } : null;
+      },
+      async insert(data) {
+        const id = makeUuid(seq++);
+        const now = new Date('2026-11-28T12:00:00Z');
+        rows.set(id, {
+          id,
+          description: data.description,
+          amountCents: data.amountCents,
+          date: data.date,
+          categoryId: data.categoryId,
+          personId: data.personId,
+          bankAccountId: data.bankAccountId ?? null,
+          installmentGroupId: null,
+          installmentNumber: null,
+          installmentCount: null,
+          recurringExpenseId: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        return id;
+      },
+      async insertInstallments(inputRows) {
+        const now = new Date('2026-11-28T12:00:00Z');
+        const ids: string[] = [];
+        for (const item of inputRows) {
+          const id = makeUuid(seq++);
+          rows.set(id, {
+            id,
+            description: item.description,
+            amountCents: item.amountCents,
+            date: item.date,
+            categoryId: item.categoryId,
+            personId: item.personId,
+            bankAccountId: item.bankAccountId ?? null,
+            installmentGroupId: item.installmentGroupId,
+            installmentNumber: item.installmentNumber,
+            installmentCount: item.installmentCount,
+            recurringExpenseId: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+          ids.push(id);
+        }
+        return ids;
+      },
+      async update() {
+        return true;
+      },
+      async deleteById(id) {
+        const target = rows.get(id);
+        if (!target) return false;
+        await archiveDeletedRecords(writeArchive, [
+          {
+            entityType: 'expense',
+            entityId: target.id,
+            deleteScope: 'single',
+            payload: buildDeletedExpensePayload(target, {
+              categoryName: 'Moradia',
+              personName: 'Eu',
+              bankAccountName: target.bankAccountId ? 'Conta Principal' : null,
+            }),
+          },
+        ]);
+        return rows.delete(id);
+      },
+      async deleteByGroupFrom(groupId, fromNum) {
+        const targets = Array.from(rows.values()).filter(
+          (row) =>
+            row.installmentGroupId === groupId &&
+            row.installmentNumber !== null &&
+            row.installmentNumber >= fromNum
+        );
+        if (targets.length === 0) return 0;
+        await archiveDeletedRecords(
+          writeArchive,
+          targets.map((target) => ({
+            entityType: 'expense' as const,
+            entityId: target.id,
+            deleteScope: 'following' as const,
+            payload: buildDeletedExpensePayload(target, {
+              categoryName: 'Moradia',
+              personName: 'Eu',
+              bankAccountName: target.bankAccountId ? 'Conta Principal' : null,
+            }),
+          }))
+        );
+        for (const target of targets) {
+          rows.delete(target.id);
+        }
+        return targets.length;
+      },
+      async deleteByGroup(groupId) {
+        const targets = Array.from(rows.values()).filter(
+          (row) => row.installmentGroupId === groupId
+        );
+        if (targets.length === 0) return 0;
+        await archiveDeletedRecords(
+          writeArchive,
+          targets.map((target) => ({
+            entityType: 'expense' as const,
+            entityId: target.id,
+            deleteScope: 'all' as const,
+            payload: buildDeletedExpensePayload(target, {
+              categoryName: 'Moradia',
+              personName: 'Eu',
+              bankAccountName: target.bankAccountId ? 'Conta Principal' : null,
+            }),
+          }))
+        );
+        for (const target of targets) {
+          rows.delete(target.id);
+        }
+        return targets.length;
+      },
+    };
+
+    const service = createExpenseService(repo, async () => 1);
+    return { service, rows, archived };
+  }
+
+  it('registra exclusão de despesa única e de parcelamentos nos 3 escopos compartilhando batch_id', async () => {
+    const { service, rows, archived } = createAuditedExpenseStore();
+
+    // 1. Despesa não parcelada -> deleteScope = 'single', 1 registro com snapshot e labels
+    const single = await service.create({
+      description: 'Farmácia',
+      amountCents: 8790,
+      date: '2026-11-28',
+      categoryId: CAT_1,
+      personId: PERSON_1,
+      bankAccountId: ACC_ACTIVE,
+    });
+    await service.remove(single.id);
+
+    expect(rows.has(single.id)).toBe(false);
+    expect(archived).toHaveLength(1);
+    expect(archived[0].entityType).toBe('expense');
+    expect(archived[0].entityId).toBe(single.id);
+    expect(archived[0].deleteScope).toBe('single');
+    expect(archived[0].batchId).toBeTruthy();
+
+    const singlePayload = archived[0].payload as unknown as DeletedExpensePayload;
+    expect(singlePayload).toMatchObject({
+      expense: {
+        id: single.id,
+        description: 'Farmácia',
+        amountCents: 8790,
+        date: '2026-11-28',
+        categoryId: CAT_1,
+        personId: PERSON_1,
+        bankAccountId: ACC_ACTIVE,
+        installmentGroupId: null,
+        installmentNumber: null,
+        installmentCount: null,
+        recurringExpenseId: null,
+      },
+      labels: {
+        categoryName: 'Moradia',
+        personName: 'Eu',
+        bankAccountName: 'Conta Principal',
+      },
+    });
+    expect(typeof singlePayload.expense.createdAt).toBe('string');
+    expect(typeof singlePayload.expense.updatedAt).toBe('string');
+
+    // 2. Parcelamento de 4x -> excluir 2/4 com 'following' registra 3 itens com o mesmo batch_id
+    const groupA = await service.createInstallments({
+      description: 'Notebook',
+      amountCents: 120000,
+      amountMode: 'total',
+      installmentCount: 4,
+      startInstallment: 1,
+      firstDate: '2026-11-10',
+      categoryId: CAT_1,
+      personId: PERSON_1,
+      bankAccountId: ACC_ACTIVE,
+    });
+
+    await service.remove(groupA.ids[1], 'following');
+    const followingEntries = archived.slice(1);
+    expect(followingEntries).toHaveLength(3);
+    const followingBatchIds = new Set(followingEntries.map((e) => e.batchId));
+    expect(followingBatchIds.size).toBe(1);
+    expect(followingEntries.every((e) => e.deleteScope === 'following')).toBe(true);
+    expect(
+      followingEntries.map(
+        (e) =>
+          (e.payload as unknown as DeletedExpensePayload).expense.installmentNumber
+      )
+    ).toEqual([2, 3, 4]);
+
+    // 3. Parcelamento de 2x -> excluir com 'all' registra todas as parcelas com o mesmo batch_id
+    const groupB = await service.createInstallments({
+      description: 'Cadeira',
+      amountCents: 50000,
+      amountMode: 'installment',
+      installmentCount: 2,
+      startInstallment: 1,
+      firstDate: '2026-11-15',
+      categoryId: CAT_1,
+      personId: PERSON_1,
+      bankAccountId: null,
+    });
+
+    await service.remove(groupB.ids[1], 'all');
+    const allEntries = archived.slice(4);
+    expect(allEntries).toHaveLength(2);
+    expect(new Set(allEntries.map((e) => e.batchId)).size).toBe(1);
+    expect(allEntries.every((e) => e.deleteScope === 'all')).toBe(true);
+    expect(
+      (allEntries[0].payload as unknown as DeletedExpensePayload).labels.bankAccountName
+    ).toBeNull();
+  });
+
+  it('registra exclusão de modelo recorrente com todas as colunas e garante atomicidade em falha', async () => {
+    // 1. Sucesso na exclusão de modelo recorrente
+    const okSetup = createInMemoryRecurringSetup();
+    const created = await okSetup.service.create(
+      {
+        description: 'Internet Fibra',
+        amountCents: 12990,
+        startDate: '2026-03-10',
+        endDate: null,
+        categoryId: CAT_1,
+        personId: PERSON_1,
+        bankAccountId: ACC_ACTIVE,
+      },
+      '2026-04-30'
+    );
+
+    await okSetup.service.remove(created.item.id);
+    expect(okSetup.recurringStore.has(created.item.id)).toBe(false);
+    expect(okSetup.generatedExpenses).toHaveLength(2);
+    expect(okSetup.archivedRecords).toHaveLength(1);
+    expect(okSetup.archivedRecords[0].entityType).toBe('recurring_expense');
+    expect(okSetup.archivedRecords[0].entityId).toBe(created.item.id);
+    expect(okSetup.archivedRecords[0].deleteScope).toBeNull();
+
+    const recPayload = okSetup.archivedRecords[0]
+      .payload as unknown as DeletedRecurringExpensePayload;
+    expect(recPayload).toMatchObject({
+      recurringExpense: {
+        id: created.item.id,
+        description: 'Internet Fibra',
+        amountCents: 12990,
+        categoryId: CAT_1,
+        personId: PERSON_1,
+        bankAccountId: ACC_ACTIVE,
+        dayOfMonth: 10,
+        startDate: '2026-03-10',
+        endDate: null,
+        active: true,
+        lastGeneratedDate: '2026-04-10',
+      },
+      labels: {
+        categoryName: 'Moradia',
+        personName: 'Eu',
+        bankAccountName: 'Conta',
+      },
+    });
+
+    // 2. Atomicidade: se falhar ao gravar deleted_records, despesa e modelo NÃO são excluídos
+    const failingExpenseSetup = createAuditedExpenseStore({ archiveShouldFail: true });
+    const exp = await failingExpenseSetup.service.create({
+      description: 'Despesa protegida',
+      amountCents: 4500,
+      date: '2026-11-28',
+      categoryId: CAT_1,
+      personId: PERSON_1,
+      bankAccountId: null,
+    });
+    await expect(failingExpenseSetup.service.remove(exp.id)).rejects.toThrow();
+    expect(failingExpenseSetup.rows.has(exp.id)).toBe(true);
+    expect(failingExpenseSetup.archived).toHaveLength(0);
+
+    const failingRecurringSetup = createInMemoryRecurringSetup({
+      archiveShouldFail: true,
+    });
+    const rec = await failingRecurringSetup.service.create(
+      {
+        description: 'Recorrente protegida',
+        amountCents: 9900,
+        startDate: '2026-04-05',
+        endDate: null,
+        categoryId: CAT_1,
+        personId: PERSON_1,
+        bankAccountId: null,
+      },
+      '2026-04-30'
+    );
+    await expect(failingRecurringSetup.service.remove(rec.item.id)).rejects.toThrow();
+    expect(failingRecurringSetup.recurringStore.has(rec.item.id)).toBe(true);
+    expect(failingRecurringSetup.archivedRecords).toHaveLength(0);
+  });
+
+  it('gera CSV com BOM UTF-8, ponto e vírgula, CRLF, colunas corretas, escape e proteção contra fórmulas', () => {
+    // Lista vazia retorna apenas BOM + cabeçalho
+    const emptyCsv = buildExpensesCsv([]);
+    expect(emptyCsv.startsWith('\uFEFF')).toBe(true);
+    expect(emptyCsv).toBe(
+      '\uFEFFData;Descrição;Valor;Categoria;Responsável;Conta;Parcela;Recorrente'
+    );
+
+    const sampleItems: ExpenseListItem[] = [
+      {
+        id: makeUuid(1),
+        description: 'Compra "Notebook"; Loja X',
+        amountCents: 11822,
+        date: '2026-11-28',
+        categoryId: CAT_1,
+        categoryName: 'Eletrônicos',
+        personId: PERSON_1,
+        personName: 'Ana',
+        bankAccountId: ACC_ACTIVE,
+        bankAccountName: 'Nubank',
+        bankAccountArchived: false,
+        installmentGroupId: makeUuid(99),
+        installmentNumber: 2,
+        installmentCount: 3,
+        recurringExpenseId: null,
+        createdAt: new Date('2026-11-28T10:00:00Z'),
+        updatedAt: new Date('2026-11-28T10:00:00Z'),
+      },
+      {
+        id: makeUuid(2),
+        description: '=SUM(A1:A2)',
+        amountCents: 125000,
+        date: '2026-11-05',
+        categoryId: CAT_1,
+        categoryName: '+Moradia',
+        personId: PERSON_1,
+        personName: '-Carlos',
+        bankAccountId: null,
+        bankAccountName: '@Conta',
+        bankAccountArchived: false,
+        installmentGroupId: null,
+        installmentNumber: null,
+        installmentCount: null,
+        recurringExpenseId: makeUuid(88),
+        createdAt: new Date('2026-11-05T10:00:00Z'),
+        updatedAt: new Date('2026-11-05T10:00:00Z'),
+      },
+      {
+        id: makeUuid(3),
+        description: 'Padaria',
+        amountCents: 1500,
+        date: '2026-11-01',
+        categoryId: CAT_1,
+        categoryName: 'Alimentação',
+        personId: PERSON_1,
+        personName: 'Eu',
+        bankAccountId: null,
+        bankAccountName: null,
+        bankAccountArchived: false,
+        installmentGroupId: null,
+        installmentNumber: null,
+        installmentCount: null,
+        recurringExpenseId: null,
+        createdAt: new Date('2026-11-01T10:00:00Z'),
+        updatedAt: new Date('2026-11-01T10:00:00Z'),
+      },
+    ];
+
+    const csv = buildExpensesCsv(sampleItems);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    const lines = csv.slice(1).split('\r\n');
+    expect(lines).toEqual([
+      'Data;Descrição;Valor;Categoria;Responsável;Conta;Parcela;Recorrente',
+      '28/11/2026;"Compra ""Notebook""; Loja X";118,22;Eletrônicos;Ana;Nubank;2/3;Não',
+      "05/11/2026;'=SUM(A1:A2);1250,00;'+Moradia;-Carlos;'@Conta;;Sim".replace(
+        ';-Carlos;',
+        ";'-Carlos;"
+      ),
+      '01/11/2026;Padaria;15,00;Alimentação;Eu;;;Não',
+    ]);
+  });
+
+  it('ordena e mescla item recém-criado via cadastro rápido sem mutar lista nem marcar como padrão', () => {
+    expect(QUICK_CREATE_OPTION_VALUE).not.toBe('');
+
+    const existing: SelectOptionItem[] = [
+      { id: ACC_ARCHIVED, name: 'Banco Antigo', archived: true, isDefault: false },
+      { id: ACC_ACTIVE, name: 'Nubank', archived: false, isDefault: true },
+    ];
+    const snapshot = [...existing];
+
+    const merged = mergeQuickCreatedOption(existing, {
+      id: makeUuid(77),
+      name: 'Inter',
+      archived: false,
+      isDefault: false,
+    });
+
+    // Não muta o array original
+    expect(existing).toEqual(snapshot);
+    // Ativas em ordem alfabética pt-BR antes das arquivadas
+    expect(merged.map((item) => item.name)).toEqual([
+      'Inter',
+      'Nubank',
+      'Banco Antigo',
+    ]);
+    expect(merged.find((item) => item.name === 'Inter')?.isDefault).toBe(false);
+
+    // Deduplica por id se o mesmo item já existir
+    const deduped = mergeQuickCreatedOption(merged, {
+      id: makeUuid(77),
+      name: 'Inter Atualizada',
+      archived: false,
+      isDefault: false,
+    });
+    expect(deduped.filter((item) => item.id === makeUuid(77))).toHaveLength(1);
   });
 });
