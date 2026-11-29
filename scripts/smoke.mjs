@@ -105,17 +105,32 @@ function formatTable(rows) {
   console.log(separator);
 }
 
-async function verifyProtectedPage(page, expectedPath, expectedHeading, timeoutMs) {
-  await page.waitForURL(
-    (url) => {
-      try {
-        return new URL(url).pathname === expectedPath || new URL(url).pathname === '/login';
-      } catch {
-        return false;
-      }
-    },
-    { timeout: timeoutMs }
-  );
+async function verifyProtectedPage(
+  page,
+  expectedPath,
+  expectedHeading,
+  timeoutMs,
+  { allowLoginRedirect = true } = {}
+) {
+  try {
+    await page.waitForURL(
+      (url) => {
+        try {
+          const pathname = new URL(url).pathname;
+          if (pathname === expectedPath) return true;
+          return allowLoginRedirect && pathname === '/login';
+        } catch {
+          return false;
+        }
+      },
+      { timeout: timeoutMs }
+    );
+  } catch (error) {
+    if (!allowLoginRedirect) {
+      throw new Error('Login não redirecionou para /');
+    }
+    throw error;
+  }
 
   const currentPath = new URL(page.url()).pathname;
   if (currentPath === '/login') {
@@ -289,7 +304,9 @@ async function main() {
         async () => {
           await page.locator('#access-password').fill(accessPassword);
           await page.locator('button[type="submit"]').click();
-          await verifyProtectedPage(page, '/', 'Resumo financeiro', maxMs);
+          await verifyProtectedPage(page, '/', 'Resumo financeiro', maxMs, {
+            allowLoginRedirect: false,
+          });
           return 'Sessão autenticada';
         }
       );
