@@ -504,7 +504,7 @@ export function RecurringExpensesClient({
     router.refresh();
   }
 
-  const selectableAccounts = localBankAccounts.filter(
+  const selectableAccounts = bankAccounts.filter(
     (account) => !account.archived || account.id === editing?.bankAccountId
   );
 
