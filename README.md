@@ -80,6 +80,82 @@ No plano gratuito o Supabase oferece a conexão direta apenas por IPv6, e a Verc
 
 ---
 
+## Segurança do banco (RLS)
+
+O **Row Level Security (RLS)** é um controle nativo do PostgreSQL que restringe leituras e gravações por linha quando há políticas configuradas. No Supabase, as tabelas criadas no schema `public` ficam expostas pela API REST pública (PostgREST) para quem possui a chave `anon` do projeto, a menos que o RLS esteja ativo.
+
+- **Estado atual:** o RLS está ativo (`.enableRLS()` em `db/schema.ts`) em todas as tabelas do schema `public`, **sem nenhuma política criada**. Isso bloqueia completamente qualquer acesso pela API REST pública com a chave `anon` ou `authenticated`.
+- **Por que a aplicação não é afetada:** o Domus Finance se conecta ao PostgreSQL exclusivamente no servidor usando a role dona das tabelas (`postgres`), que ignora o RLS por padrão.
+- **Regra permanente do projeto:** **Toda tabela nova deve ativar o RLS.** Há um teste automatizado em `tests/rls.test.ts` que inspeciona todas as tabelas exportadas por `db/schema.ts` e falha se alguma não tiver `.enableRLS()` ativado.
+
+### Verificação no Supabase
+
+Após aplicar as migrações, execute no SQL Editor do Supabase para confirmar que todas as tabelas estão protegidas (todas as linhas devem retornar `true` na coluna `rowsecurity`):
+
+```sql
+SELECT tablename, rowsecurity FROM pg_tables
+WHERE schemaname = 'public' ORDER BY tablename;
+```
+
+### Como reverter uma tabela (se necessário)
+
+Caso precise desativar temporariamente o RLS de uma tabela específica:
+
+```sql
+ALTER TABLE public.<tabela> DISABLE ROW LEVEL SECURITY;
+```
+
+---
+
+## Backup do banco de dados
+
+O script `scripts/backup.mjs` (`corepack pnpm backup`) gera um dump completo dos schemas `public` e `drizzle` em formato custom (`.dump`) usando `pg_dump` e valida o arquivo gerado com `pg_restore --list`, mantendo uma política de retenção configurável (padrão: 30 arquivos `domus-*.dump`).
+
+Consulte o guia completo de instalação, sincronização automática com o Google Drive no Windows 11, agendamento e restauração em [`docs/BACKUP.md`](docs/BACKUP.md).
+
+---
+
+## Teste de fumaça automatizado (Playwright)
+
+O script `scripts/smoke.mjs` (`corepack pnpm smoke`) abre o app em um navegador Chromium real e executa uma checagem **somente leitura** (nenhum dado é criado, editado ou excluído):
+
+- Faz login em `/login` com `APP_ACCESS_PASSWORD` (lida do ambiente ou de `.env.local`, nunca impressa);
+- Acessa todas as páginas privadas (`/`, `/despesas`, `/recorrentes`, `/categorias`, `/pessoas`, `/contas`, `/configuracoes`) verificando limite de tempo (`SMOKE_MAX_MS`, padrão `4000` ms), ausência de redirecionamento para `/login`, ausência de telas de erro e ausência de erros no console JS;
+- Executa **3 rodadas de navegação rápida** pelos links da barra principal para detectar travamentos de pooler/conexão;
+- Valida `GET /api/health` (`200`) e `GET /api/expenses/export` autenticado (`200` com `text/csv`).
+
+### Instalação manual do navegador (apenas local)
+
+O download do Chromium **não** ocorre no `postinstall` nem durante o build da Vercel. Para rodar o teste de fumaça localmente pela primeira vez, instale o Chromium manualmente:
+
+```bash
+corepack pnpm exec playwright install chromium
+```
+
+### Como executar
+
+- **Contra o servidor local** (em dois terminais, após configurar `.env.local`):
+
+  ```bash
+  pnpm build && pnpm start
+  ```
+
+  Em outro terminal:
+
+  ```bash
+  pnpm smoke
+  ```
+
+- **Contra a produção** (seguro por ser **somente leitura**):
+
+  ```bash
+  SMOKE_BASE_URL=https://new-domus-rose.vercel.app pnpm smoke
+  ```
+
+Variáveis opcionais: `SMOKE_BASE_URL` (padrão `http://localhost:3000`) e `SMOKE_MAX_MS` (padrão `4000`).
+
+---
+
 ## Configuração e execução local
 
 1. **Instalar dependências com `pnpm`:**

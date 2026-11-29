@@ -43,6 +43,13 @@
       "when": 1795924555546,
       "tag": "0005_conscious_madame_web",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795989884193,
+      "tag": "0006_cold_trauma",
+      "breakpoints": true
     }
   ]
 }

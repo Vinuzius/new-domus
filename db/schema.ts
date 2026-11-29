@@ -18,7 +18,7 @@ export const categories = pgTable('categories', {
   name: text('name').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
-});
+}).enableRLS();
 
 export const people = pgTable(
   'people',
@@ -34,7 +34,7 @@ export const people = pgTable(
       .on(table.isDefault)
       .where(sql`${table.isDefault} = true`),
   ]
-);
+).enableRLS();
 
 export const bankAccounts = pgTable(
   'bank_accounts',
@@ -53,7 +53,7 @@ export const bankAccounts = pgTable(
       .on(table.isDefault)
       .where(sql`${table.isDefault} = true`),
   ]
-);
+).enableRLS();
 
 export const recurringExpenses = pgTable(
   'recurring_expenses',
@@ -96,7 +96,7 @@ export const recurringExpenses = pgTable(
       sql`${table.endDate} IS NULL OR ${table.endDate} >= ${table.startDate}`
     ),
   ]
-);
+).enableRLS();
 
 export const expenses = pgTable(
   'expenses',
@@ -140,7 +140,7 @@ export const expenses = pgTable(
       sql`(${table.installmentGroupId} IS NULL AND ${table.installmentNumber} IS NULL AND ${table.installmentCount} IS NULL) OR (${table.installmentGroupId} IS NOT NULL AND ${table.installmentNumber} IS NOT NULL AND ${table.installmentCount} IS NOT NULL AND ${table.installmentCount} >= 2 AND ${table.installmentCount} <= 60 AND ${table.installmentNumber} >= 1 AND ${table.installmentNumber} <= ${table.installmentCount})`
     ),
   ]
-);
+).enableRLS();
 
 export const categoriesRelations = relations(categories, ({ many }) => ({
   expenses: many(expenses),
@@ -206,7 +206,7 @@ export const financialSettings = pgTable(
       sql`${table.cycleStartDay} >= 1 AND ${table.cycleStartDay} <= 28`
     ),
   ]
-);
+).enableRLS();
 
 export const deletedRecords = pgTable(
   'deleted_records',
@@ -234,7 +234,7 @@ export const deletedRecords = pgTable(
       sql`${table.deleteScope} IS NULL OR ${table.deleteScope} IN ('single', 'following', 'all')`
     ),
   ]
-);
+).enableRLS();
 
 export type CategoryRow = typeof categories.$inferSelect;
 export type PersonRow = typeof people.$inferSelect;
