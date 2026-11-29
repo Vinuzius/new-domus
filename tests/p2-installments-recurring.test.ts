@@ -18,6 +18,19 @@ import {
   recurringExpenseUpdateFormSchema,
 } from '@/lib/domain/schemas';
 import { getDatabaseUrl } from '@/lib/env';
+import type { NewDeletedRecordRow } from '@/db/schema';
+import {
+  QUICK_CREATE_OPTION_VALUE,
+  mergeQuickCreatedOption,
+  type SelectOptionItem,
+} from '@/components/quick-create-entity-modal';
+import {
+  archiveDeletedRecords,
+  buildDeletedExpensePayload,
+  buildDeletedRecurringExpensePayload,
+  type DeletedExpensePayload,
+  type DeletedRecurringExpensePayload,
+} from '@/lib/services/deleted-records';
 import { createCategoryService } from '@/lib/services/categories';
 import {
   buildExpensesCsv,
@@ -631,6 +644,7 @@ describe('P2.1 — Despesas recorrentes (geração idempotente, pausa/retomada e
       service,
       recurringStore,
       generatedExpenses,
+      archivedRecords,
       getGenerateCalls: () => generateCalls,
     };
   }
