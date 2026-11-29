@@ -17,15 +17,17 @@ Aplicação web pessoal em **pt-BR** para organização financeira doméstica, c
 
 ---
 
-## Funcionalidades implementadas (P0 + P1 + P2.1)
+## Funcionalidades implementadas (P0 + P1 + P2.1 + P2.2)
 
 - Barreira de acesso por senha compartilhada (`APP_ACCESS_PASSWORD`) com cookie assinado (`HttpOnly`, `SameSite=Lax`/`None` conforme contexto HTTPS, expiração de 7 dias) e limitador de tentativas em memória no servidor.
 - Logout e validação obrigatória de sessão no servidor em páginas protegidas (deduplicada por requisição via React `cache`) e Route Handlers (`/api/*`) com verificação de origem.
 - **Resumo financeiro por ciclo (`/`):** navegação entre ciclos (`< 04/11/2026 — 03/12/2026 >` ou `< Novembro de 2026 >` quando dia = 1), atalho **Ciclo atual**, total do período, quantidade de lançamentos, média por despesa, maior despesa, distribuição por categoria clicável e lista das despesas recentes.
 - **Configuração de ciclo financeiro (`/configuracoes`):** seleção do **Dia de início do ciclo** (1 a 28) persistido no PostgreSQL, permitindo alinhar os períodos ao fechamento do cartão de crédito ou manter meses completos do calendário (padrão: dia `1`).
-- **Pesquisa e filtros (`/despesas`):** pesquisa parcial por descrição (case-insensitive com debounce), seletores de **Data inicial** e **Data final** com calendário em português (`DD/MM/AAAA`), botão **Usar ciclo atual**, filtros combináveis por categoria, responsável e conta bancária, ordenação por data/valor, limpeza de filtros e total dos resultados filtrados.
+- **Pesquisa, filtros e exportação CSV (`/despesas`):** pesquisa parcial por descrição (case-insensitive com debounce), seletores de **Data inicial** e **Data final** com calendário em português (`DD/MM/AAAA`), botão **Usar ciclo atual**, filtros combináveis por categoria, responsável e conta bancária, ordenação por data/valor, limpeza de filtros, total dos resultados filtrados e botão **Exportar CSV** (`GET /api/expenses/export`) respeitando os filtros e a ordenação ativos.
 - **Despesas parceladas (`/despesas`):** lançamento único, parcelado (2 a 60 parcelas, parcela inicial configurável, valor da parcela ou total da compra com prévia em tempo real e ajuste automático de fim de mês) e exclusão em 3 modos (**Só esta**, **Esta e as seguintes**, **Todas as parcelas do grupo**).
 - **Despesas recorrentes (`/recorrentes`):** cadastro de despesas fixas mensais com geração automática e idempotente até o fim do ciclo atual (sem cron), edição para futuras ocorrências, pausa/retomada sem geração retroativa do período pausado e exclusão preservando histórico.
+- **Cadastro rápido nos formulários de despesa e recorrência:** criação direta de nova categoria, novo responsável ou nova conta bancária sem sair do formulário nem perder os dados já preenchidos.
+- **Registro de exclusões (`deleted_records`):** gravação transacional em tabela de auditoria/lixeira ao excluir despesas (únicas ou em lote de parcelas) e modelos recorrentes, preservando o snapshot completo para recuperação futura.
 - CRUD de **Categorias**, com bloqueio de exclusão quando houver despesas ou modelos recorrentes vinculados.
 - CRUD de **Pessoas / Responsáveis**, com bloqueio de exclusão quando houver despesas ou modelos recorrentes vinculados e seleção de **responsável padrão** (`is_default`, único no banco via índice único parcial) para pré-seleção automática ao registrar novas despesas.
 - CRUD de **Contas Bancárias**, com instituição opcional, saldo inicial informativo em centavos inteiros, opção de **arquivamento / reativação** e seleção opcional de **conta padrão** (`is_default`, única entre contas ativas) para pré-seleção em novas despesas.
@@ -48,11 +50,33 @@ Copie `.env.example` para `.env.local` (não versione segredos):
 
 | Variável | Obrigatória | Descrição |
 | --- | --- | --- |
-| `DATABASE_URL` | Sim | String de conexão PostgreSQL do Supabase (use o **Transaction Pooler** em produção serverless). |
+| `DATABASE_URL` | Sim | String de conexão PostgreSQL do Supabase pelo **Session Pooler (porta 5432)**. Não use o Transaction Pooler (6543). Veja "Conexão com o banco" abaixo. |
 | `APP_ACCESS_PASSWORD` | Sim | Senha compartilhada para login na aplicação. Validada apenas no servidor. |
 | `APP_SESSION_SECRET` | Sim em produção | Segredo usado para assinar o cookie de sessão com HMAC-SHA256 (**obrigatório ter no mínimo 32 caracteres em produção**). |
 
 > Nunca adicione o prefixo `NEXT_PUBLIC_` a nenhuma dessas variáveis.
+
+---
+
+## Conexão com o banco (Supabase)
+
+A aplicação roda em funções serverless na Vercel, e cada instância abre a sua própria conexão com o banco. Por isso a conexão passa pelo pooler do Supabase (Supavisor).
+
+**Use sempre o Session Pooler, na porta `5432`:**
+
+    postgresql://postgres.<project-ref>:<SENHA>@aws-0-sa-east-1.pooler.supabase.com:5432/postgres
+
+**Por que não o Transaction Pooler (porta `6543`)?**
+Com esta aplicação e o driver `postgres.js`, o modo transação provocou travamentos intermitentes: páginas ficavam carregando até o timeout de 300 s da Vercel, sem nenhuma consulta ativa no banco. O mesmo código, o mesmo banco e as mesmas consultas funcionam normalmente no modo sessão. O problema foi reproduzido também localmente (`pnpm build && pnpm start`).
+
+**Por que não a conexão direta?**
+No plano gratuito o Supabase oferece a conexão direta apenas por IPv6, e a Vercel sai por IPv4.
+
+**Pontos de atenção:**
+- No modo sessão, cada conexão ocupa uma vaga no pooler até fechar. Para o uso pessoal atual há folga. Se aparecer erro como "max clients reached", reduza o `idle_timeout` em `db/index.ts` ou ajuste o tamanho do pool em Supabase > Database > Settings > Connection pooling.
+- A região da função na Vercel deve ser a mesma do banco (hoje São Paulo, `gru1` / `sa-east-1`).
+- Ao trocar a senha do banco, atualize a `DATABASE_URL` na Vercel (ambiente Production) e faça um redeploy.
+- Migrations (`pnpm db:migrate`) devem ser aplicadas com a mesma `DATABASE_URL` e sempre **antes** de publicar o código que depende delas.
 
 ---
 
@@ -103,7 +127,7 @@ Copie `.env.example` para `.env.local` (não versione segredos):
 
 ## Deploy inicial (Vercel + Supabase)
 
-1. Crie um projeto PostgreSQL no **Supabase** e copie a string de conexão do **Connection Pooler** (modo *Transaction*, porta `6543`) para `DATABASE_URL`. O cliente `postgres.js` em `db/index.ts` já utiliza `prepare: false` e singleton global em produção e desenvolvimento.
+1. Crie um projeto PostgreSQL no **Supabase** e copie a string de conexão do **Session Pooler** (porta `5432`) para `DATABASE_URL`. O cliente `postgres.js` em `db/index.ts` já utiliza `prepare: false` e singleton global em produção e desenvolvimento.
 2. Execute `DATABASE_URL="..." pnpm db:migrate` localmente ou em etapa de release para aplicar todas as migrações em `drizzle/` no Supabase (preservando os registros existentes).
 3. Conecte o repositório na **Vercel**, configure as variáveis de ambiente (`DATABASE_URL`, `APP_ACCESS_PASSWORD`, `APP_SESSION_SECRET` com >= 32 caracteres) e habilite `pnpm` como gerenciador de build.
 4. Após o deploy, acesse a URL publicada em dois dispositivos (ex.: computador e celular), faça login com a senha compartilhada e valide a persistência dos cadastros e do responsável padrão após recarregar a página.

@@ -5,6 +5,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   timestamp,
@@ -207,9 +208,39 @@ export const financialSettings = pgTable(
   ]
 );
 
+export const deletedRecords = pgTable(
+  'deleted_records',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    entityType: text('entity_type').notNull(),
+    entityId: uuid('entity_id').notNull(),
+    batchId: uuid('batch_id').notNull(),
+    deleteScope: text('delete_scope'),
+    payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('deleted_records_batch_id_idx').on(table.batchId),
+    index('deleted_records_entity_type_deleted_at_idx').on(
+      table.entityType,
+      table.deletedAt
+    ),
+    check(
+      'deleted_records_entity_type_check',
+      sql`${table.entityType} IN ('expense', 'recurring_expense')`
+    ),
+    check(
+      'deleted_records_delete_scope_check',
+      sql`${table.deleteScope} IS NULL OR ${table.deleteScope} IN ('single', 'following', 'all')`
+    ),
+  ]
+);
+
 export type CategoryRow = typeof categories.$inferSelect;
 export type PersonRow = typeof people.$inferSelect;
 export type BankAccountRow = typeof bankAccounts.$inferSelect;
 export type RecurringExpenseRow = typeof recurringExpenses.$inferSelect;
 export type ExpenseRow = typeof expenses.$inferSelect;
 export type FinancialSettingsRow = typeof financialSettings.$inferSelect;
+export type DeletedRecordRow = typeof deletedRecords.$inferSelect;
+export type NewDeletedRecordRow = typeof deletedRecords.$inferInsert;

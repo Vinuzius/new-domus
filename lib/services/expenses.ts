@@ -1,13 +1,18 @@
-import { and, asc, count, desc, eq, gte, ilike, lte, sql, type SQL } from 'drizzle-orm';
-import { getDb } from '@/db';
+import { and, asc, count, desc, eq, gte, ilike, inArray, lte, sql, type SQL } from 'drizzle-orm';
+import { getDb, type DomusDatabase } from '@/db';
 import { bankAccounts, categories, expenses, people } from '@/db/schema';
 import {
   buildInstallmentDates,
+  formatCivilDateBR,
   formatCycleRangeLabel,
   formatYearMonthLabelPTBR,
   getFinancialCycleRange,
 } from '@/lib/domain/dates';
 import { buildInstallmentAmounts } from '@/lib/domain/money';
+import {
+  archiveDeletedRecords,
+  buildDeletedExpensePayload,
+} from './deleted-records';
 import {
   expenseDeleteScopeSchema,
   expenseFilterSchema,
@@ -190,6 +195,140 @@ export interface ExpenseRepository {
 
 function escapeIlikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+function formatCentsToCsvDecimal(cents: number): string {
+  const truncated = Number.isFinite(cents) ? Math.trunc(cents) : 0;
+  const sign = truncated < 0 ? '-' : '';
+  const abs = Math.abs(truncated);
+  const reais = Math.floor(abs / 100);
+  const centavos = String(abs % 100).padStart(2, '0');
+  return `${sign}${reais},${centavos}`;
+}
+
+function sanitizeCsvFormulaCell(value: string): string {
+  if (/^[=+\-@]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+function escapeCsvField(value: string): string {
+  if (/[;"\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function formatCsvTextField(value: string): string {
+  return escapeCsvField(sanitizeCsvFormulaCell(value));
+}
+
+export function buildExpensesCsv(items: ExpenseListItem[]): string {
+  const header = [
+    'Data',
+    'Descrição',
+    'Valor',
+    'Categoria',
+    'Responsável',
+    'Conta',
+    'Parcela',
+    'Recorrente',
+  ].join(';');
+
+  const lines = items.map((item) => {
+    const installmentLabel =
+      item.installmentGroupId &&
+      typeof item.installmentNumber === 'number' &&
+      typeof item.installmentCount === 'number'
+        ? `${item.installmentNumber}/${item.installmentCount}`
+        : '';
+
+    const recurringLabel = item.recurringExpenseId ? 'Sim' : 'Não';
+
+    return [
+      escapeCsvField(formatCivilDateBR(item.date)),
+      formatCsvTextField(item.description),
+      escapeCsvField(formatCentsToCsvDecimal(item.amountCents)),
+      formatCsvTextField(item.categoryName),
+      formatCsvTextField(item.personName),
+      formatCsvTextField(item.bankAccountName ?? ''),
+      escapeCsvField(installmentLabel),
+      escapeCsvField(recurringLabel),
+    ].join(';');
+  });
+
+  return `\uFEFF${[header, ...lines].join('\r\n')}`;
+}
+
+type DrizzleTx = Parameters<Parameters<DomusDatabase['transaction']>[0]>[0];
+
+async function selectExpensesForArchive(tx: DrizzleTx, condition: SQL) {
+  return tx
+    .select({
+      id: expenses.id,
+      description: expenses.description,
+      amountCents: expenses.amountCents,
+      date: expenses.date,
+      categoryId: expenses.categoryId,
+      categoryName: categories.name,
+      personId: expenses.personId,
+      personName: people.name,
+      bankAccountId: expenses.bankAccountId,
+      bankAccountName: bankAccounts.name,
+      installmentGroupId: expenses.installmentGroupId,
+      installmentNumber: expenses.installmentNumber,
+      installmentCount: expenses.installmentCount,
+      recurringExpenseId: expenses.recurringExpenseId,
+      createdAt: expenses.createdAt,
+      updatedAt: expenses.updatedAt,
+    })
+    .from(expenses)
+    .innerJoin(categories, eq(expenses.categoryId, categories.id))
+    .innerJoin(people, eq(expenses.personId, people.id))
+    .leftJoin(bankAccounts, eq(expenses.bankAccountId, bankAccounts.id))
+    .where(condition)
+    .orderBy(asc(expenses.date), asc(expenses.installmentNumber), asc(expenses.createdAt));
+}
+
+async function deleteAndArchiveExpenses(
+  tx: DrizzleTx,
+  condition: SQL,
+  deleteScope: ExpenseDeleteScope
+): Promise<number> {
+  const rows = await selectExpensesForArchive(tx, condition);
+  if (rows.length === 0) {
+    return 0;
+  }
+
+  const targetIds = rows.map((row) => row.id);
+  const deleted = await tx
+    .delete(expenses)
+    .where(inArray(expenses.id, targetIds))
+    .returning({ id: expenses.id });
+
+  if (deleted.length === 0) {
+    return 0;
+  }
+
+  const deletedIdSet = new Set(deleted.map((row) => row.id));
+  const archivedRows = rows.filter((row) => deletedIdSet.has(row.id));
+
+  await archiveDeletedRecords(
+    tx,
+    archivedRows.map((row) => ({
+      entityType: 'expense',
+      entityId: row.id,
+      deleteScope,
+      payload: buildDeletedExpensePayload(row, {
+        categoryName: row.categoryName,
+        personName: row.personName,
+        bankAccountName: row.bankAccountName ?? null,
+      }),
+    }))
+  );
+
+  return deleted.length;
 }
 
 function getOrderByColumns(sort: ExpenseSortOption) {
@@ -474,34 +613,39 @@ const drizzleExpenseRepo: ExpenseRepository = {
 
   async deleteById(id) {
     const db = getDb();
-    const deleted = await db
-      .delete(expenses)
-      .where(eq(expenses.id, id))
-      .returning({ id: expenses.id });
-    return deleted.length > 0;
+    return await db.transaction(async (tx) => {
+      const deletedCount = await deleteAndArchiveExpenses(
+        tx,
+        eq(expenses.id, id),
+        'single'
+      );
+      return deletedCount > 0;
+    });
   },
 
   async deleteByGroupFrom(groupId, fromInstallmentNumber) {
     const db = getDb();
-    const deleted = await db
-      .delete(expenses)
-      .where(
+    return await db.transaction(async (tx) => {
+      return deleteAndArchiveExpenses(
+        tx,
         and(
           eq(expenses.installmentGroupId, groupId),
           gte(expenses.installmentNumber, fromInstallmentNumber)
-        )
-      )
-      .returning({ id: expenses.id });
-    return deleted.length;
+        )!,
+        'following'
+      );
+    });
   },
 
   async deleteByGroup(groupId) {
     const db = getDb();
-    const deleted = await db
-      .delete(expenses)
-      .where(eq(expenses.installmentGroupId, groupId))
-      .returning({ id: expenses.id });
-    return deleted.length;
+    return await db.transaction(async (tx) => {
+      return deleteAndArchiveExpenses(
+        tx,
+        eq(expenses.installmentGroupId, groupId),
+        'all'
+      );
+    });
   },
 };
 

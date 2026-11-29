@@ -22,6 +22,10 @@ import {
   recurringExpenseInputSchema,
   recurringExpenseUpdateInputSchema,
 } from '@/lib/domain/schemas';
+import {
+  archiveDeletedRecords,
+  buildDeletedRecurringExpensePayload,
+} from './deleted-records';
 import { ServiceError, translateDbError } from './errors';
 import { settingsService } from './settings';
 
@@ -378,11 +382,61 @@ const drizzleRecurringExpenseRepo: RecurringExpenseRepository = {
 
   async deleteById(id) {
     const db = getDb();
-    const deleted = await db
-      .delete(recurringExpenses)
-      .where(eq(recurringExpenses.id, id))
-      .returning({ id: recurringExpenses.id });
-    return deleted.length > 0;
+    return await db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({
+          id: recurringExpenses.id,
+          description: recurringExpenses.description,
+          amountCents: recurringExpenses.amountCents,
+          categoryId: recurringExpenses.categoryId,
+          categoryName: categories.name,
+          personId: recurringExpenses.personId,
+          personName: people.name,
+          bankAccountId: recurringExpenses.bankAccountId,
+          bankAccountName: bankAccounts.name,
+          dayOfMonth: recurringExpenses.dayOfMonth,
+          startDate: recurringExpenses.startDate,
+          endDate: recurringExpenses.endDate,
+          active: recurringExpenses.active,
+          lastGeneratedDate: recurringExpenses.lastGeneratedDate,
+          createdAt: recurringExpenses.createdAt,
+          updatedAt: recurringExpenses.updatedAt,
+        })
+        .from(recurringExpenses)
+        .innerJoin(categories, eq(recurringExpenses.categoryId, categories.id))
+        .innerJoin(people, eq(recurringExpenses.personId, people.id))
+        .leftJoin(bankAccounts, eq(recurringExpenses.bankAccountId, bankAccounts.id))
+        .where(eq(recurringExpenses.id, id))
+        .limit(1);
+
+      if (!row) {
+        return false;
+      }
+
+      const deleted = await tx
+        .delete(recurringExpenses)
+        .where(eq(recurringExpenses.id, id))
+        .returning({ id: recurringExpenses.id });
+
+      if (deleted.length === 0) {
+        return false;
+      }
+
+      await archiveDeletedRecords(tx, [
+        {
+          entityType: 'recurring_expense',
+          entityId: row.id,
+          deleteScope: null,
+          payload: buildDeletedRecurringExpensePayload(row, {
+            categoryName: row.categoryName,
+            personName: row.personName,
+            bankAccountName: row.bankAccountName ?? null,
+          }),
+        },
+      ]);
+
+      return true;
+    });
   },
 
   async generateDueOccurrences(upToDate) {
