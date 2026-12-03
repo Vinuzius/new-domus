@@ -12,6 +12,10 @@ import {
   summarizeExpensesByPaymentStatus,
 } from '@/lib/domain/payment-status';
 import {
+  toggleAllVisibleSelection,
+  toggleSingleExpenseSelection,
+} from '@/components/expenses-client';
+import {
   expenseFilterSchema,
   expenseFormSchema,
   expenseInputSchema,
@@ -698,4 +702,48 @@ describe('P2.4 — Serviços, operações em lote, parcelamento, filtros e resum
     expect(deletedPayload.expense.paymentStatus).toBe('paid');
     expect(deletedPayload.expense.paidAt).toBe('2026-11-06');
   });
+
+  it('respeita o limite máximo de 200 itens na seleção coletiva e individual', () => {
+    const visibleIds = Array.from({ length: 230 }, (_, idx) => makeUuid(idx + 1));
+
+    // Selecionar todas com mais de 200 visíveis seleciona apenas as primeiras 200 e sinaliza capped
+    const selectAllResult = toggleAllVisibleSelection(visibleIds, []);
+    expect(selectAllResult.capped).toBe(true);
+    expect(selectAllResult.nextSelectedIds).toHaveLength(MAX_PAYMENT_STATUS_BATCH_SIZE);
+    expect(selectAllResult.nextSelectedIds[0]).toBe(visibleIds[0]);
+    expect(selectAllResult.nextSelectedIds[199]).toBe(visibleIds[199]);
+
+    // Tentar marcar um 201º item individualmente ignora e sinaliza limitReached
+    const overLimit = toggleSingleExpenseSelection(
+      visibleIds[200],
+      visibleIds,
+      selectAllResult.nextSelectedIds
+    );
+    expect(overLimit.limitReached).toBe(true);
+    expect(overLimit.nextSelectedIds).toHaveLength(MAX_PAYMENT_STATUS_BATCH_SIZE);
+    expect(overLimit.nextSelectedIds).not.toContain(visibleIds[200]);
+
+    // Desmarcar um item existente reduz para 199 e permite marcar outro item
+    const deselected = toggleSingleExpenseSelection(
+      visibleIds[0],
+      visibleIds,
+      selectAllResult.nextSelectedIds
+    );
+    expect(deselected.limitReached).toBe(false);
+    expect(deselected.nextSelectedIds).toHaveLength(199);
+
+    const addedOther = toggleSingleExpenseSelection(
+      visibleIds[200],
+      visibleIds,
+      deselected.nextSelectedIds
+    );
+    expect(addedOther.limitReached).toBe(false);
+    expect(addedOther.nextSelectedIds).toHaveLength(200);
+    expect(addedOther.nextSelectedIds).toContain(visibleIds[200]);
+
+    // Clicar em "Selecionar todas" quando o limite máximo já está marcado limpa tudo
+    const cleared = toggleAllVisibleSelection(visibleIds, addedOther.nextSelectedIds);
+    expect(cleared).toEqual({ nextSelectedIds: [], capped: false });
+  });
 });
+

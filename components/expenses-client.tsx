@@ -11,6 +11,7 @@ import {
   ChevronDown,
   Clock,
   Download,
+  ListChecks,
   Pencil,
   Plus,
   ReceiptText,
@@ -40,6 +41,7 @@ import {
 } from '@/lib/domain/money';
 import {
   DEFAULT_PAYMENT_STATUS,
+  MAX_PAYMENT_STATUS_BATCH_SIZE,
   PAYMENT_STATUS_FILTER_OPTIONS,
   PAYMENT_STATUS_LABELS,
   PAYMENT_STATUS_VALUES,
@@ -282,6 +284,61 @@ function resolveDefaultBankAccountId(accounts: SelectOptionItem[]): string {
   return defaultActive?.id ?? '';
 }
 
+export function toggleAllVisibleSelection(
+  visibleIds: readonly string[],
+  currentSelectedIds: readonly string[],
+  maxBatchSize: number = MAX_PAYMENT_STATUS_BATCH_SIZE
+): { nextSelectedIds: string[]; capped: boolean } {
+  const visibleSet = new Set(visibleIds);
+  const currentlyVisibleSelected = currentSelectedIds.filter((id) =>
+    visibleSet.has(id)
+  );
+  const maxSelectableCount = Math.min(visibleIds.length, maxBatchSize);
+
+  if (
+    maxSelectableCount > 0 &&
+    currentlyVisibleSelected.length >= maxSelectableCount
+  ) {
+    return { nextSelectedIds: [], capped: false };
+  }
+
+  return {
+    nextSelectedIds: visibleIds.slice(0, maxBatchSize),
+    capped: visibleIds.length > maxBatchSize,
+  };
+}
+
+export function toggleSingleExpenseSelection(
+  id: string,
+  visibleIds: readonly string[],
+  currentSelectedIds: readonly string[],
+  maxBatchSize: number = MAX_PAYMENT_STATUS_BATCH_SIZE
+): { nextSelectedIds: string[]; limitReached: boolean } {
+  const visibleSet = new Set(visibleIds);
+  const filteredPrev = currentSelectedIds.filter((itemId) =>
+    visibleSet.has(itemId)
+  );
+
+  if (filteredPrev.includes(id)) {
+    return {
+      nextSelectedIds: filteredPrev.filter((itemId) => itemId !== id),
+      limitReached: false,
+    };
+  }
+
+  if (filteredPrev.length >= maxBatchSize) {
+    return {
+      nextSelectedIds: filteredPrev,
+      limitReached: true,
+    };
+  }
+
+  return {
+    nextSelectedIds: [...filteredPrev, id],
+    limitReached: false,
+  };
+}
+
 export function ExpensesClient({
   initialExpenses,
   initialFilteredTotalCents,
@@ -338,8 +395,13 @@ export function ExpensesClient({
   const [listError, setListError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
+  const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectionLimitWarning, setSelectionLimitWarning] = useState<string | null>(
+    null
+  );
   const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const mobileSelectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
   const [openStatusMenuKey, setOpenStatusMenuKey] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [batchTargetStatus, setBatchTargetStatus] = useState<PaymentStatus | null>(null);
@@ -408,11 +470,17 @@ export function ExpensesClient({
   const missingDependencies = localCategories.length === 0 || localPeople.length === 0;
   const activeAccounts = localBankAccounts.filter((account) => !account.archived);
 
-  const visibleExpenseIdSet = new Set(expenses.map((expense) => expense.id));
+  const visibleExpenseIds = expenses.map((expense) => expense.id);
+  const visibleExpenseIdSet = new Set(visibleExpenseIds);
   const selectedVisibleIds = selectedIds.filter((id) => visibleExpenseIdSet.has(id));
   const selectedVisibleIdSet = new Set(selectedVisibleIds);
+  const maxSelectableVisibleCount = Math.min(
+    expenses.length,
+    MAX_PAYMENT_STATUS_BATCH_SIZE
+  );
   const allVisibleSelected =
-    expenses.length > 0 && selectedVisibleIds.length === expenses.length;
+    maxSelectableVisibleCount > 0 &&
+    selectedVisibleIds.length >= maxSelectableVisibleCount;
   const someVisibleSelected =
     selectedVisibleIds.length > 0 && !allVisibleSelected;
 
@@ -420,7 +488,41 @@ export function ExpensesClient({
     if (selectAllCheckboxRef.current) {
       selectAllCheckboxRef.current.indeterminate = someVisibleSelected;
     }
-  }, [someVisibleSelected]);
+    if (mobileSelectAllCheckboxRef.current) {
+      mobileSelectAllCheckboxRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected, selectionMode]);
+
+  useEffect(() => {
+    if (!selectionMode) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      if (
+        event.defaultPrevented ||
+        formOpen ||
+        deleting ||
+        batchTargetStatus ||
+        openStatusMenuKey ||
+        batchBusy
+      ) {
+        return;
+      }
+      setSelectionMode(false);
+      setSelectedIds([]);
+      setSelectionLimitWarning(null);
+    }
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [
+    selectionMode,
+    formOpen,
+    deleting,
+    batchTargetStatus,
+    openStatusMenuKey,
+    batchBusy,
+  ]);
 
   const hasActiveFilters = Boolean(
     filters.q.trim() ||
@@ -489,6 +591,9 @@ export function ExpensesClient({
         payload.data.statusSummary ??
           summarizeExpensesByPaymentStatus(payload.data.items)
       );
+      const nextVisibleSet = new Set(payload.data.items.map((item) => item.id));
+      setSelectedIds((prev) => prev.filter((id) => nextVisibleSet.has(id)));
+      setSelectionLimitWarning(null);
       setLoadingList(false);
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
@@ -651,23 +756,50 @@ export function ExpensesClient({
     setDeleteScope('single');
   }
 
-  function toggleSelectAll() {
-    if (allVisibleSelected) {
+  function handleToggleSelectionMode() {
+    if (selectionMode) {
+      setSelectionMode(false);
       setSelectedIds([]);
+      setSelectionLimitWarning(null);
+      setBatchTargetStatus(null);
       return;
     }
-    setSelectedIds(expenses.map((expense) => expense.id));
+    setSelectionMode(true);
+    setSelectedIds([]);
+    setSelectionLimitWarning(null);
+  }
+
+  function toggleSelectAll() {
+    const result = toggleAllVisibleSelection(
+      visibleExpenseIds,
+      selectedIds,
+      MAX_PAYMENT_STATUS_BATCH_SIZE
+    );
+    setSelectedIds(result.nextSelectedIds);
+    if (result.capped) {
+      setSelectionLimitWarning(
+        `Selecionadas as primeiras ${MAX_PAYMENT_STATUS_BATCH_SIZE} de ${expenses.length} despesas. Refine o filtro para marcar o restante.`
+      );
+    } else {
+      setSelectionLimitWarning(null);
+    }
   }
 
   function toggleSelectOne(id: string) {
-    setSelectedIds((prev) => {
-      const visibleSet = new Set(expenses.map((item) => item.id));
-      const filteredPrev = prev.filter((itemId) => visibleSet.has(itemId));
-      if (filteredPrev.includes(id)) {
-        return filteredPrev.filter((itemId) => itemId !== id);
-      }
-      return [...filteredPrev, id];
-    });
+    const result = toggleSingleExpenseSelection(
+      id,
+      visibleExpenseIds,
+      selectedIds,
+      MAX_PAYMENT_STATUS_BATCH_SIZE
+    );
+    setSelectedIds(result.nextSelectedIds);
+    if (result.limitReached) {
+      setSelectionLimitWarning(
+        `Limite de ${MAX_PAYMENT_STATUS_BATCH_SIZE} despesas por lote atingido. Desmarque um lançamento ou refine o filtro para continuar.`
+      );
+    } else if (result.nextSelectedIds.length < MAX_PAYMENT_STATUS_BATCH_SIZE) {
+      setSelectionLimitWarning(null);
+    }
   }
 
   async function handleInlineStatusChange(
@@ -733,7 +865,9 @@ export function ExpensesClient({
     const updatedCount = result.data?.updatedCount ?? count;
     const statusLabel = PAYMENT_STATUS_LABELS[batchTargetStatus];
     setBatchTargetStatus(null);
+    setSelectionMode(false);
     setSelectedIds([]);
+    setSelectionLimitWarning(null);
     setFeedback({
       type: 'success',
       message: `${updatedCount} ${
@@ -1009,6 +1143,25 @@ export function ExpensesClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleToggleSelectionMode}
+            disabled={!selectionMode && expenses.length === 0}
+            aria-pressed={selectionMode}
+            className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+              selectionMode
+                ? 'border-slate-900 bg-slate-100 text-slate-900 hover:bg-slate-200'
+                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+            }`}
+          >
+            {selectionMode ? (
+              <X className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <ListChecks className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>{selectionMode ? 'Cancelar seleção' : 'Selecionar'}</span>
+          </button>
+
           <button
             type="button"
             onClick={handleExportCsv}
@@ -1391,57 +1544,75 @@ export function ExpensesClient({
         )
       ) : (
         <div className="space-y-3">
-          {selectedVisibleIds.length > 0 ? (
+          {selectionMode && selectedVisibleIds.length > 0 ? (
             <section
               aria-label="Ações em lote para despesas selecionadas"
-              className="flex flex-col gap-3 rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+              className="sticky top-[4.5rem] z-20 animate-in fade-in duration-150 space-y-2.5 rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 shadow-sm"
             >
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="text-sm font-semibold text-slate-900 tabular-nums">
-                  {selectedVisibleIds.length}{' '}
-                  {selectedVisibleIds.length === 1
-                    ? 'despesa selecionada'
-                    : 'despesas selecionadas'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds([])}
-                  disabled={batchBusy}
-                  className="text-xs font-medium text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline disabled:opacity-50"
-                >
-                  Limpar seleção
-                </button>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-sm font-semibold text-slate-900 tabular-nums">
+                    {selectedVisibleIds.length}{' '}
+                    {selectedVisibleIds.length === 1
+                      ? 'despesa selecionada'
+                      : 'despesas selecionadas'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedIds([]);
+                      setSelectionLimitWarning(null);
+                    }}
+                    disabled={batchBusy}
+                    className="text-xs font-medium text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline disabled:opacity-50"
+                  >
+                    Limpar seleção
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBatchTargetStatus('paid')}
+                    disabled={batchBusy}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Marcar como Pago</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchTargetStatus('pending')}
+                    disabled={batchBusy}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Marcar como Pendente</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchTargetStatus('overdue')}
+                    disabled={batchBusy}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-900 transition-colors hover:bg-red-100 disabled:opacity-50"
+                  >
+                    <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Marcar como Atrasado</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setBatchTargetStatus('paid')}
-                  disabled={batchBusy}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100 disabled:opacity-50"
+              {selectionLimitWarning ? (
+                <p
+                  role="status"
+                  className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Marcar como Pago</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBatchTargetStatus('pending')}
-                  disabled={batchBusy}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-50"
-                >
-                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Marcar como Pendente</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBatchTargetStatus('overdue')}
-                  disabled={batchBusy}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-900 transition-colors hover:bg-red-100 disabled:opacity-50"
-                >
-                  <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Marcar como Atrasado</span>
-                </button>
-              </div>
+                  <AlertCircle
+                    className="h-3.5 w-3.5 shrink-0 text-amber-700"
+                    aria-hidden="true"
+                  />
+                  <span>{selectionLimitWarning}</span>
+                </p>
+              ) : null}
             </section>
           ) : null}
 
@@ -1454,17 +1625,27 @@ export function ExpensesClient({
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600">
-                    <th className="w-10 rounded-tl-xl px-4 py-3">
-                      <input
-                        ref={selectAllCheckboxRef}
-                        type="checkbox"
-                        checked={allVisibleSelected}
-                        onChange={toggleSelectAll}
-                        aria-label="Selecionar todas as despesas visíveis"
-                        className="h-4 w-4 rounded border-slate-300 accent-slate-900"
-                      />
+                    {selectionMode ? (
+                      <th className="w-12 rounded-tl-xl px-2 py-2 text-center">
+                        <label className="inline-flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-md hover:bg-slate-200/60 animate-in fade-in duration-150">
+                          <input
+                            ref={selectAllCheckboxRef}
+                            type="checkbox"
+                            checked={allVisibleSelected}
+                            onChange={toggleSelectAll}
+                            aria-label={
+                              expenses.length > MAX_PAYMENT_STATUS_BATCH_SIZE
+                                ? `Selecionar as primeiras ${MAX_PAYMENT_STATUS_BATCH_SIZE} despesas visíveis`
+                                : 'Selecionar todas as despesas visíveis'
+                            }
+                            className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                          />
+                        </label>
+                      </th>
+                    ) : null}
+                    <th className={`${selectionMode ? '' : 'rounded-tl-xl '}px-4 py-3`}>
+                      Data
                     </th>
-                    <th className="px-4 py-3">Data</th>
                     <th className="px-4 py-3">Descrição</th>
                     <th className="px-4 py-3">Categoria</th>
                     <th className="px-4 py-3">Responsável</th>
@@ -1487,7 +1668,8 @@ export function ExpensesClient({
                       typeof expense.installmentNumber === 'number' &&
                       typeof expense.installmentCount === 'number';
                     const isRecurring = Boolean(expense.recurringExpenseId);
-                    const isSelected = selectedVisibleIdSet.has(expense.id);
+                    const isSelected =
+                      selectionMode && selectedVisibleIdSet.has(expense.id);
                     const desktopMenuKey = `desktop-${expense.id}`;
 
                     return (
@@ -1497,15 +1679,19 @@ export function ExpensesClient({
                           isSelected ? 'bg-slate-50' : 'hover:bg-slate-50/70'
                         }`}
                       >
-                        <td className="px-4 py-3.5">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSelectOne(expense.id)}
-                            aria-label={`Selecionar despesa ${formattedDescription}`}
-                            className="h-4 w-4 rounded border-slate-300 accent-slate-900"
-                          />
-                        </td>
+                        {selectionMode ? (
+                          <td className="px-2 py-2 text-center">
+                            <label className="inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-lg hover:bg-slate-100 animate-in fade-in duration-150">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleSelectOne(expense.id)}
+                                aria-label={`Selecionar despesa ${formattedDescription}`}
+                                className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                              />
+                            </label>
+                          </td>
+                        ) : null}
                         <td className="px-4 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                           {formatCivilDateBR(expense.date)}
                         </td>
@@ -1586,23 +1772,34 @@ export function ExpensesClient({
             </div>
 
             <div className="md:hidden">
-              <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
-                <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs font-medium text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={allVisibleSelected}
-                    onChange={toggleSelectAll}
-                    aria-label="Selecionar todas as despesas visíveis"
-                    className="h-4 w-4 rounded border-slate-300 accent-slate-900"
-                  />
-                  <span>Selecionar todas ({expenses.length})</span>
-                </label>
-                {selectedVisibleIds.length > 0 ? (
-                  <span className="text-xs font-medium text-slate-600 tabular-nums">
-                    {selectedVisibleIds.length} marcadas
-                  </span>
-                ) : null}
-              </div>
+              {selectionMode ? (
+                <div className="animate-in fade-in duration-150 flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-3 py-1.5">
+                  <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2.5 px-1 text-xs font-medium text-slate-700">
+                    <input
+                      ref={mobileSelectAllCheckboxRef}
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAll}
+                      aria-label={
+                        expenses.length > MAX_PAYMENT_STATUS_BATCH_SIZE
+                          ? `Selecionar as primeiras ${MAX_PAYMENT_STATUS_BATCH_SIZE} despesas visíveis`
+                          : 'Selecionar todas as despesas visíveis'
+                      }
+                      className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                    />
+                    <span>
+                      {expenses.length > MAX_PAYMENT_STATUS_BATCH_SIZE
+                        ? `Selecionar primeiras ${MAX_PAYMENT_STATUS_BATCH_SIZE} (de ${expenses.length})`
+                        : `Selecionar todas (${expenses.length})`}
+                    </span>
+                  </label>
+                  {selectedVisibleIds.length > 0 ? (
+                    <span className="text-xs font-medium text-slate-600 tabular-nums">
+                      {selectedVisibleIds.length} marcadas
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
 
               <ul className="divide-y divide-slate-100">
                 {expenses.map((expense, index) => {
@@ -1617,7 +1814,8 @@ export function ExpensesClient({
                     typeof expense.installmentNumber === 'number' &&
                     typeof expense.installmentCount === 'number';
                   const isRecurring = Boolean(expense.recurringExpenseId);
-                  const isSelected = selectedVisibleIdSet.has(expense.id);
+                  const isSelected =
+                    selectionMode && selectedVisibleIdSet.has(expense.id);
                   const mobileMenuKey = `mobile-${expense.id}`;
 
                   return (
@@ -1628,14 +1826,18 @@ export function ExpensesClient({
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div className="flex min-w-0 items-start gap-3">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSelectOne(expense.id)}
-                            aria-label={`Selecionar despesa ${formattedDescription}`}
-                            className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 accent-slate-900"
-                          />
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          {selectionMode ? (
+                            <label className="animate-in fade-in duration-150 -mt-1.5 -ml-2 inline-flex min-h-[40px] min-w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-lg active:bg-slate-100">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleSelectOne(expense.id)}
+                                aria-label={`Selecionar despesa ${formattedDescription}`}
+                                className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                              />
+                            </label>
+                          ) : null}
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <p className="font-medium text-slate-900">
