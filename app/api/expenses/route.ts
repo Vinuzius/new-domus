@@ -15,6 +15,7 @@ export async function GET(req: Request) {
     categoryId: searchParams.get('categoria') ?? undefined,
     personId: searchParams.get('pessoa') ?? undefined,
     bankAccountId: searchParams.get('conta') ?? undefined,
+    paymentStatus: searchParams.get('situacao') ?? undefined,
     sort: searchParams.get('ordenar') ?? undefined,
   };
 
@@ -56,6 +57,8 @@ export async function POST(req: Request) {
       categoryId: parsed.data.categoryId,
       personId: parsed.data.personId,
       bankAccountId: parsed.data.bankAccountId,
+      paymentStatus: parsed.data.paymentStatus,
+      paidDate: parsed.data.paidDate,
     });
     return NextResponse.json({ ok: true, data: created }, { status: 201 });
   } catch (error) {

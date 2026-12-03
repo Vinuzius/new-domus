@@ -15,6 +15,7 @@ export async function GET(req: Request) {
     categoryId: searchParams.get('categoria') ?? undefined,
     personId: searchParams.get('pessoa') ?? undefined,
     bankAccountId: searchParams.get('conta') ?? undefined,
+    paymentStatus: searchParams.get('situacao') ?? undefined,
     sort: searchParams.get('ordenar') ?? undefined,
   };
 

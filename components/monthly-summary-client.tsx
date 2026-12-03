@@ -1,7 +1,20 @@
 import Link from 'next/link';
-import { ArrowRight, ChevronLeft, ChevronRight, ReceiptText } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  ReceiptText,
+} from 'lucide-react';
 import { formatCivilDateBR, shiftFinancialCycle } from '@/lib/domain/dates';
 import { formatCentsToBRL, formatExpenseDescription } from '@/lib/domain/money';
+import {
+  PAYMENT_STATUS_LABELS,
+  PAYMENT_STATUS_TO_SLUG,
+  type PaymentStatus,
+} from '@/lib/domain/payment-status';
 import type { MonthlySummaryResult } from '@/lib/services/expenses';
 
 interface MonthlySummaryViewProps {
@@ -206,6 +219,97 @@ export function MonthlySummaryView({
               </>
             )}
           </div>
+        </div>
+      </section>
+
+      <section
+        aria-label="Situação dos pagamentos no ciclo"
+        className="rounded-xl border border-slate-200 bg-white p-5"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Situação dos pagamentos
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Clique em uma situação para abrir as despesas filtradas do ciclo.
+            </p>
+          </div>
+          <p className="text-xs text-slate-600">
+            Total geral do ciclo:{' '}
+            <span className="font-mono font-semibold text-slate-900 tabular-nums">
+              {formatCentsToBRL(summary.totalCents)}
+            </span>{' '}
+            <span className="text-slate-500 tabular-nums">
+              ({summary.expenseCount}{' '}
+              {summary.expenseCount === 1 ? 'despesa' : 'despesas'})
+            </span>
+          </p>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {(
+            [
+              {
+                status: 'paid' as PaymentStatus,
+                badgeClass:
+                  'border-emerald-200 bg-emerald-50 text-emerald-800',
+                cardClass:
+                  'border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/30',
+                Icon: CheckCircle2,
+              },
+              {
+                status: 'pending' as PaymentStatus,
+                badgeClass: 'border-amber-200 bg-amber-50 text-amber-800',
+                cardClass:
+                  'border-slate-200 hover:border-amber-300 hover:bg-amber-50/30',
+                Icon: Clock,
+              },
+              {
+                status: 'overdue' as PaymentStatus,
+                badgeClass: 'border-red-200 bg-red-50 text-red-800',
+                cardClass:
+                  'border-slate-200 hover:border-red-300 hover:bg-red-50/30',
+                Icon: AlertCircle,
+              },
+            ] as const
+          ).map(({ status, badgeClass, cardClass, Icon }) => {
+            const bucket = summary.byPaymentStatus[status];
+            const slug = PAYMENT_STATUS_TO_SLUG[status];
+            const href = `/despesas?inicio=${summary.startDate}&fim=${summary.endDate}&situacao=${slug}`;
+
+            return (
+              <Link
+                key={status}
+                href={href}
+                prefetch={true}
+                className={`group flex flex-col justify-between rounded-xl border bg-white p-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${cardClass}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium ${badgeClass}`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{PAYMENT_STATUS_LABELS[status]}</span>
+                  </span>
+                  <ArrowRight
+                    className="h-3.5 w-3.5 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-slate-700"
+                    aria-hidden="true"
+                  />
+                </div>
+
+                <div className="mt-3">
+                  <p className="font-mono text-xl font-semibold tracking-tight text-slate-900 tabular-nums">
+                    {formatCentsToBRL(bucket.totalCents)}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-600 tabular-nums">
+                    {bucket.count}{' '}
+                    {bucket.count === 1 ? 'despesa' : 'despesas'}
+                  </p>
+                </div>
+              </Link>
+            );
+          })}
         </div>
       </section>
 

@@ -12,6 +12,11 @@ import {
   type FinancialCyclePeriod,
 } from '@/lib/domain/dates';
 import {
+  parsePaymentStatusFilterValue,
+  parsePaymentStatusUrlSlug,
+  type PaymentStatusSummaryMap,
+} from '@/lib/domain/payment-status';
+import {
   EXPENSE_SORT_VALUES,
   idSchema,
   type ExpenseSortOption,
@@ -42,6 +47,7 @@ function parseInitialFilters(
   const rawCategory = pickSingleParam(params.categoria);
   const rawPerson = pickSingleParam(params.pessoa);
   const rawAccount = pickSingleParam(params.conta);
+  const rawStatus = pickSingleParam(params.situacao);
   const rawSort = pickSingleParam(params.ordenar);
 
   let startDate = isValidCivilDate(rawStart) ? rawStart : '';
@@ -54,6 +60,7 @@ function parseInitialFilters(
   const categoryId = idSchema.safeParse(rawCategory).success ? rawCategory : '';
   const personId = idSchema.safeParse(rawPerson).success ? rawPerson : '';
   const bankAccountId = idSchema.safeParse(rawAccount).success ? rawAccount : '';
+  const situacao = parsePaymentStatusUrlSlug(rawStatus);
   const sort: ExpenseSortOption = (EXPENSE_SORT_VALUES as readonly string[]).includes(
     rawSort
   )
@@ -67,6 +74,7 @@ function parseInitialFilters(
     categoryId,
     personId,
     bankAccountId,
+    situacao,
     sort,
   };
 }
@@ -80,6 +88,7 @@ export default async function DespesasPage({ searchParams }: DespesasPageProps) 
   let data: {
     expenses: ExpenseRowItem[];
     filteredTotalCents: number;
+    statusSummary: PaymentStatusSummaryMap;
     categories: SelectOptionItem[];
     people: SelectOptionItem[];
     bankAccounts: SelectOptionItem[];
@@ -92,6 +101,9 @@ export default async function DespesasPage({ searchParams }: DespesasPageProps) 
     const currentCycle = getCurrentFinancialCycle(settings.cycleStartDay);
     await ensureRecurringExpenses(currentCycle.endDate);
 
+    const paymentStatusFilter =
+      parsePaymentStatusFilterValue(initialFilters.situacao) ?? undefined;
+
     const [filteredResult, categories, people, bankAccounts] = await Promise.all([
       expenseService.listFiltered({
         q: initialFilters.q || undefined,
@@ -100,6 +112,7 @@ export default async function DespesasPage({ searchParams }: DespesasPageProps) 
         categoryId: initialFilters.categoryId || undefined,
         personId: initialFilters.personId || undefined,
         bankAccountId: initialFilters.bankAccountId || undefined,
+        paymentStatus: paymentStatusFilter,
         sort: initialFilters.sort,
       }),
       categoryService.list(),
@@ -124,8 +137,11 @@ export default async function DespesasPage({ searchParams }: DespesasPageProps) 
         installmentNumber: item.installmentNumber ?? null,
         installmentCount: item.installmentCount ?? null,
         recurringExpenseId: item.recurringExpenseId ?? null,
+        paymentStatus: item.paymentStatus,
+        paidAt: item.paidAt,
       })),
       filteredTotalCents: filteredResult.filteredTotalCents,
+      statusSummary: filteredResult.statusSummary,
       categories: categories.map((c) => ({ id: c.id, name: c.name })),
       people: people.map((p) => ({
         id: p.id,
@@ -153,6 +169,7 @@ export default async function DespesasPage({ searchParams }: DespesasPageProps) 
     <ExpensesClient
       initialExpenses={data.expenses}
       initialFilteredTotalCents={data.filteredTotalCents}
+      initialStatusSummary={data.statusSummary}
       initialFilters={initialFilters}
       currentCycle={data.currentCycle}
       categories={data.categories}

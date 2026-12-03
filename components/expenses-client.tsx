@@ -4,7 +4,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  AlertCircle,
   CalendarClock,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
   Download,
   Pencil,
   Plus,
@@ -33,6 +38,16 @@ import {
   parseMaskCurrencyInput,
   type InstallmentAmountMode,
 } from '@/lib/domain/money';
+import {
+  DEFAULT_PAYMENT_STATUS,
+  PAYMENT_STATUS_FILTER_OPTIONS,
+  PAYMENT_STATUS_LABELS,
+  PAYMENT_STATUS_VALUES,
+  summarizeExpensesByPaymentStatus,
+  type PaymentStatus,
+  type PaymentStatusFilterSlug,
+  type PaymentStatusSummaryMap,
+} from '@/lib/domain/payment-status';
 import { resolveDefaultPersonId } from '@/lib/domain/people';
 import {
   expenseFormSchema,
@@ -68,6 +83,8 @@ export interface ExpenseRowItem {
   installmentNumber?: number | null;
   installmentCount?: number | null;
   recurringExpenseId?: string | null;
+  paymentStatus: PaymentStatus;
+  paidAt: string | null;
 }
 
 type ExpenseEntryType = 'single' | 'installment' | 'recurring';
@@ -79,17 +96,167 @@ export interface ExpenseFilterState {
   categoryId: string;
   personId: string;
   bankAccountId: string;
+  situacao: '' | PaymentStatusFilterSlug;
   sort: ExpenseSortOption;
 }
 
 interface ExpensesClientProps {
   initialExpenses: ExpenseRowItem[];
   initialFilteredTotalCents: number;
+  initialStatusSummary?: PaymentStatusSummaryMap;
   initialFilters: ExpenseFilterState;
   currentCycle: FinancialCyclePeriod;
   categories: SelectOptionItem[];
   people: SelectOptionItem[];
   bankAccounts: SelectOptionItem[];
+}
+
+const PAYMENT_STATUS_STYLE: Record<
+  PaymentStatus,
+  {
+    badgeClass: string;
+    dotClass: string;
+    Icon: typeof CheckCircle2;
+  }
+> = {
+  paid: {
+    badgeClass:
+      'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
+    dotClass: 'bg-emerald-600',
+    Icon: CheckCircle2,
+  },
+  pending: {
+    badgeClass:
+      'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100',
+    dotClass: 'bg-amber-500',
+    Icon: Clock,
+  },
+  overdue: {
+    badgeClass: 'border-red-200 bg-red-50 text-red-800 hover:bg-red-100',
+    dotClass: 'bg-red-600',
+    Icon: AlertCircle,
+  },
+};
+
+function PaymentStatusBadgeMenu({
+  expense,
+  isOpen,
+  isUpdating,
+  openUpward = false,
+  align = 'left',
+  onToggle,
+  onClose,
+  onSelectStatus,
+}: {
+  expense: ExpenseRowItem;
+  isOpen: boolean;
+  isUpdating: boolean;
+  openUpward?: boolean;
+  align?: 'left' | 'right';
+  onToggle: () => void;
+  onClose: () => void;
+  onSelectStatus: (expense: ExpenseRowItem, nextStatus: PaymentStatus) => void;
+}) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    function handlePointerDown(event: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        onClose();
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    }
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, onClose]);
+
+  const currentStyle = PAYMENT_STATUS_STYLE[expense.paymentStatus];
+  const CurrentIcon = currentStyle.Icon;
+
+  return (
+    <div ref={menuRef} className="relative inline-block">
+      <button
+        type="button"
+        onClick={onToggle}
+        disabled={isUpdating}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
+        aria-label={`Alterar situação de ${expense.description} (atual: ${PAYMENT_STATUS_LABELS[expense.paymentStatus]})`}
+        title={
+          expense.paymentStatus === 'paid' && expense.paidAt
+            ? `Pago em ${formatCivilDateBR(expense.paidAt)}`
+            : 'Clique para alterar a situação'
+        }
+        className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-wait disabled:opacity-60 ${currentStyle.badgeClass}`}
+      >
+        <CurrentIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          {isUpdating
+            ? 'Salvando...'
+            : PAYMENT_STATUS_LABELS[expense.paymentStatus]}
+        </span>
+        <ChevronDown className="h-3 w-3 opacity-70" aria-hidden="true" />
+      </button>
+
+      {isOpen ? (
+        <div
+          role="menu"
+          aria-label="Escolher situação do pagamento"
+          className={`absolute z-30 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg ${
+            openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+          } ${align === 'right' ? 'right-0' : 'left-0'}`}
+        >
+          {PAYMENT_STATUS_VALUES.map((status) => {
+            const optionStyle = PAYMENT_STATUS_STYLE[status];
+            const OptionIcon = optionStyle.Icon;
+            const active = expense.paymentStatus === status;
+
+            return (
+              <button
+                key={status}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                onClick={() => onSelectStatus(expense, status)}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-slate-100 text-slate-900'
+                    : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <OptionIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{PAYMENT_STATUS_LABELS[status]}</span>
+                </span>
+                {active ? (
+                  <Check className="h-3.5 w-3.5 text-slate-900" aria-hidden="true" />
+                ) : null}
+              </button>
+            );
+          })}
+
+          {expense.paymentStatus === 'paid' && expense.paidAt ? (
+            <p className="mt-1 border-t border-slate-100 px-2.5 pt-1.5 pb-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+              Pago em {formatCivilDateBR(expense.paidAt)}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function buildQueryParams(filters: ExpenseFilterState): string {
@@ -101,6 +268,7 @@ function buildQueryParams(filters: ExpenseFilterState): string {
   if (filters.categoryId) params.set('categoria', filters.categoryId);
   if (filters.personId) params.set('pessoa', filters.personId);
   if (filters.bankAccountId) params.set('conta', filters.bankAccountId);
+  if (filters.situacao) params.set('situacao', filters.situacao);
   if (filters.sort && filters.sort !== 'date_desc') {
     params.set('ordenar', filters.sort);
   }
@@ -117,6 +285,7 @@ function resolveDefaultBankAccountId(accounts: SelectOptionItem[]): string {
 export function ExpensesClient({
   initialExpenses,
   initialFilteredTotalCents,
+  initialStatusSummary,
   initialFilters,
   currentCycle,
   categories,
@@ -127,11 +296,18 @@ export function ExpensesClient({
   const [prevInitialExpenses, setPrevInitialExpenses] = useState(initialExpenses);
   const [expenses, setExpenses] = useState(initialExpenses);
   const [filteredTotalCents, setFilteredTotalCents] = useState(initialFilteredTotalCents);
+  const [statusSummary, setStatusSummary] = useState<PaymentStatusSummaryMap>(
+    () =>
+      initialStatusSummary ?? summarizeExpensesByPaymentStatus(initialExpenses)
+  );
 
   if (prevInitialExpenses !== initialExpenses) {
     setPrevInitialExpenses(initialExpenses);
     setExpenses(initialExpenses);
     setFilteredTotalCents(initialFilteredTotalCents);
+    setStatusSummary(
+      initialStatusSummary ?? summarizeExpensesByPaymentStatus(initialExpenses)
+    );
   }
 
   const [prevCategories, setPrevCategories] = useState(categories);
@@ -162,6 +338,13 @@ export function ExpensesClient({
   const [listError, setListError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const [openStatusMenuKey, setOpenStatusMenuKey] = useState<string | null>(null);
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [batchTargetStatus, setBatchTargetStatus] = useState<PaymentStatus | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -183,6 +366,11 @@ export function ExpensesClient({
   const amountInputRef = useRef<HTMLInputElement | null>(null);
   const [date, setDate] = useState('');
   const [dateTextError, setDateTextError] = useState<string | null>(null);
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>(
+    DEFAULT_PAYMENT_STATUS
+  );
+  const [paidDate, setPaidDate] = useState('');
+  const [paidDateTextError, setPaidDateTextError] = useState<string | null>(null);
   const [installmentCountInput, setInstallmentCountInput] = useState('2');
   const [startInstallmentInput, setStartInstallmentInput] = useState('1');
   const [amountMode, setAmountMode] = useState<InstallmentAmountMode>('installment');
@@ -220,6 +408,20 @@ export function ExpensesClient({
   const missingDependencies = localCategories.length === 0 || localPeople.length === 0;
   const activeAccounts = localBankAccounts.filter((account) => !account.archived);
 
+  const visibleExpenseIdSet = new Set(expenses.map((expense) => expense.id));
+  const selectedVisibleIds = selectedIds.filter((id) => visibleExpenseIdSet.has(id));
+  const selectedVisibleIdSet = new Set(selectedVisibleIds);
+  const allVisibleSelected =
+    expenses.length > 0 && selectedVisibleIds.length === expenses.length;
+  const someVisibleSelected =
+    selectedVisibleIds.length > 0 && !allVisibleSelected;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
   const hasActiveFilters = Boolean(
     filters.q.trim() ||
       filters.startDate ||
@@ -227,6 +429,7 @@ export function ExpensesClient({
       filters.categoryId ||
       filters.personId ||
       filters.bankAccountId ||
+      filters.situacao ||
       filters.sort !== 'date_desc' ||
       searchInput.trim() ||
       filterDateError
@@ -267,7 +470,11 @@ export function ExpensesClient({
       const payload = (await response.json()) as {
         ok?: boolean;
         error?: string;
-        data?: { items: ExpenseRowItem[]; filteredTotalCents: number };
+        data?: {
+          items: ExpenseRowItem[];
+          filteredTotalCents: number;
+          statusSummary?: PaymentStatusSummaryMap;
+        };
       };
 
       if (!response.ok || !payload.ok || !payload.data) {
@@ -278,6 +485,10 @@ export function ExpensesClient({
 
       setExpenses(payload.data.items);
       setFilteredTotalCents(payload.data.filteredTotalCents);
+      setStatusSummary(
+        payload.data.statusSummary ??
+          summarizeExpensesByPaymentStatus(payload.data.items)
+      );
       setLoadingList(false);
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
@@ -333,6 +544,7 @@ export function ExpensesClient({
       categoryId: '',
       personId: '',
       bankAccountId: '',
+      situacao: '',
       sort: 'date_desc',
     });
   }
@@ -345,6 +557,9 @@ export function ExpensesClient({
     setAmountCents(null);
     setDate(getTodayCivilDate());
     setDateTextError(null);
+    setPaymentStatus(DEFAULT_PAYMENT_STATUS);
+    setPaidDate('');
+    setPaidDateTextError(null);
     setInstallmentCountInput('2');
     setStartInstallmentInput('1');
     setAmountMode('installment');
@@ -419,6 +634,9 @@ export function ExpensesClient({
     setAmountCents(expense.amountCents);
     setDate(expense.date);
     setDateTextError(null);
+    setPaymentStatus(expense.paymentStatus);
+    setPaidDate(expense.paidAt ?? '');
+    setPaidDateTextError(null);
     setRecurringEndDate('');
     setRecurringEndDateError(null);
     setCategoryId(expense.categoryId);
@@ -431,6 +649,99 @@ export function ExpensesClient({
   function openDelete(expense: ExpenseRowItem) {
     setDeleting(expense);
     setDeleteScope('single');
+  }
+
+  function toggleSelectAll() {
+    if (allVisibleSelected) {
+      setSelectedIds([]);
+      return;
+    }
+    setSelectedIds(expenses.map((expense) => expense.id));
+  }
+
+  function toggleSelectOne(id: string) {
+    setSelectedIds((prev) => {
+      const visibleSet = new Set(expenses.map((item) => item.id));
+      const filteredPrev = prev.filter((itemId) => visibleSet.has(itemId));
+      if (filteredPrev.includes(id)) {
+        return filteredPrev.filter((itemId) => itemId !== id);
+      }
+      return [...filteredPrev, id];
+    });
+  }
+
+  async function handleInlineStatusChange(
+    expense: ExpenseRowItem,
+    nextStatus: PaymentStatus
+  ) {
+    setOpenStatusMenuKey(null);
+    if (nextStatus === expense.paymentStatus || updatingStatusId) {
+      return;
+    }
+
+    setUpdatingStatusId(expense.id);
+    const result = await apiMutate<{
+      updatedCount: number;
+      paymentStatus: PaymentStatus;
+      paidAt: string | null;
+    }>('/api/expenses/payment-status', 'PATCH', {
+      ids: [expense.id],
+      status: nextStatus,
+    });
+    setUpdatingStatusId(null);
+
+    if (!result.ok) {
+      if (result.unauthorized) {
+        router.replace('/login');
+        return;
+      }
+      setFeedback({ type: 'error', message: result.error });
+      return;
+    }
+
+    await executeFetch(filters, false);
+    router.refresh();
+  }
+
+  async function handleConfirmBatchStatus() {
+    if (!batchTargetStatus || batchBusy || selectedVisibleIds.length === 0) {
+      return;
+    }
+
+    const count = selectedVisibleIds.length;
+    setBatchBusy(true);
+    const result = await apiMutate<{ updatedCount: number }>(
+      '/api/expenses/payment-status',
+      'PATCH',
+      {
+        ids: selectedVisibleIds,
+        status: batchTargetStatus,
+      }
+    );
+    setBatchBusy(false);
+
+    if (!result.ok) {
+      if (result.unauthorized) {
+        router.replace('/login');
+        return;
+      }
+      setBatchTargetStatus(null);
+      setFeedback({ type: 'error', message: result.error });
+      return;
+    }
+
+    const updatedCount = result.data?.updatedCount ?? count;
+    const statusLabel = PAYMENT_STATUS_LABELS[batchTargetStatus];
+    setBatchTargetStatus(null);
+    setSelectedIds([]);
+    setFeedback({
+      type: 'success',
+      message: `${updatedCount} ${
+        updatedCount === 1 ? 'despesa marcada' : 'despesas marcadas'
+      } como ${statusLabel}.`,
+    });
+    await executeFetch(filters, false);
+    router.refresh();
   }
 
   async function handleSave(event: React.FormEvent<HTMLFormElement>) {
@@ -580,6 +891,20 @@ export function ExpensesClient({
       return;
     }
 
+    if (paymentStatus === 'paid') {
+      if (paidDateTextError) {
+        setFormError(paidDateTextError);
+        return;
+      }
+      if (paidDate && !isValidCivilDate(paidDate)) {
+        setFormError('Informe uma data de pagamento válida no padrão DD/MM/AAAA.');
+        return;
+      }
+    }
+
+    const resolvedPaidDatePayload =
+      paymentStatus === 'paid' ? (paidDate ? paidDate : undefined) : null;
+
     const parsed = expenseFormSchema.safeParse({
       description,
       amount: amountInputValue,
@@ -587,6 +912,8 @@ export function ExpensesClient({
       categoryId,
       personId,
       bankAccountId: bankAccountId || null,
+      paymentStatus,
+      paidDate: resolvedPaidDatePayload,
     });
 
     if (!parsed.success) {
@@ -602,6 +929,8 @@ export function ExpensesClient({
       categoryId,
       personId,
       bankAccountId: bankAccountId || null,
+      paymentStatus,
+      paidDate: resolvedPaidDatePayload,
     };
 
     const result = editing
@@ -789,7 +1118,7 @@ export function ExpensesClient({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
             <DatePickerInput
               id="filter-start-date"
               label="Data inicial"
@@ -886,6 +1215,33 @@ export function ExpensesClient({
                 ))}
               </select>
             </div>
+
+            <div>
+              <label
+                htmlFor="filter-payment-status"
+                className="block text-xs font-medium text-slate-600"
+              >
+                Situação
+              </label>
+              <select
+                id="filter-payment-status"
+                value={filters.situacao}
+                onChange={(e) =>
+                  applyImmediateFilter({
+                    ...filters,
+                    situacao: e.target.value as '' | PaymentStatusFilterSlug,
+                  })
+                }
+                className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+              >
+                <option value="">Todas</option>
+                {PAYMENT_STATUS_FILTER_OPTIONS.map((option) => (
+                  <option key={option.slug} value={option.slug}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {filterDateError ? (
@@ -900,56 +1256,88 @@ export function ExpensesClient({
             </p>
           ) : null}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
-              <span className="text-slate-600">
-                {hasActiveFilters
-                  ? 'Total dos resultados filtrados:'
-                  : 'Total das despesas listadas:'}
-              </span>
-              <span className="font-mono text-base font-semibold text-slate-900 tabular-nums">
-                {formatCentsToBRL(filteredTotalCents)}
-              </span>
-              <span className="text-xs text-slate-500 tabular-nums">
-                · {expenses.length}{' '}
-                {expenses.length === 1 ? 'lançamento' : 'lançamentos'}
-                {loadingList ? ' · Atualizando...' : ''}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleApplyCurrentCycle}
-                aria-pressed={isUsingCurrentCycle}
-                title={`Preencher período com o ciclo financeiro atual (${currentCycle.rangeLabel})`}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                  isUsingCurrentCycle
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <CalendarClock className="h-3.5 w-3.5" />
-                <span>Usar ciclo atual</span>
-                <span
-                  className={`hidden sm:inline font-mono tabular-nums ${
-                    isUsingCurrentCycle ? 'text-slate-200' : 'text-slate-500'
-                  }`}
-                >
-                  ({currentCycle.rangeLabel})
+          <div className="space-y-2.5 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+                <span className="text-slate-600">
+                  {hasActiveFilters
+                    ? 'Total dos resultados filtrados:'
+                    : 'Total das despesas listadas:'}
                 </span>
-              </button>
+                <span className="font-mono text-base font-semibold text-slate-900 tabular-nums">
+                  {formatCentsToBRL(filteredTotalCents)}
+                </span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  · {expenses.length}{' '}
+                  {expenses.length === 1 ? 'lançamento' : 'lançamentos'}
+                  {loadingList ? ' · Atualizando...' : ''}
+                </span>
+              </div>
 
-              {hasActiveFilters ? (
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleClearFilters}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap"
+                  onClick={handleApplyCurrentCycle}
+                  aria-pressed={isUsingCurrentCycle}
+                  title={`Preencher período com o ciclo financeiro atual (${currentCycle.rangeLabel})`}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    isUsingCurrentCycle
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Limpar filtros</span>
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  <span>Usar ciclo atual</span>
+                  <span
+                    className={`hidden sm:inline font-mono tabular-nums ${
+                      isUsingCurrentCycle ? 'text-slate-200' : 'text-slate-500'
+                    }`}
+                  >
+                    ({currentCycle.rangeLabel})
+                  </span>
                 </button>
-              ) : null}
+
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={handleClearFilters}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Limpar filtros</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            <div
+              aria-label="Totais por situação na lista"
+              className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600"
+            >
+              {PAYMENT_STATUS_VALUES.map((status) => {
+                const bucket = statusSummary[status];
+                const style = PAYMENT_STATUS_STYLE[status];
+                return (
+                  <span
+                    key={status}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${style.dotClass}`}
+                      aria-hidden="true"
+                    />
+                    <span className="font-medium text-slate-700">
+                      {PAYMENT_STATUS_LABELS[status]}:
+                    </span>
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {formatCentsToBRL(bucket.totalCents)}
+                    </span>
+                    <span className="text-slate-500 tabular-nums">
+                      ({bucket.count})
+                    </span>
+                  </span>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -1002,26 +1390,222 @@ export function ExpensesClient({
           </div>
         )
       ) : (
-        <div
-          className={`overflow-hidden rounded-xl border border-slate-200 bg-white transition-opacity ${
-            loadingList ? 'opacity-70' : 'opacity-100'
-          }`}
-        >
-          <div className="hidden md:block">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600">
-                  <th className="px-5 py-3">Data</th>
-                  <th className="px-5 py-3">Descrição</th>
-                  <th className="px-5 py-3">Categoria</th>
-                  <th className="px-5 py-3">Responsável</th>
-                  <th className="px-5 py-3">Conta</th>
-                  <th className="px-5 py-3 text-right">Valor</th>
-                  <th className="px-5 py-3 text-right">Ações</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {expenses.map((expense) => {
+        <div className="space-y-3">
+          {selectedVisibleIds.length > 0 ? (
+            <section
+              aria-label="Ações em lote para despesas selecionadas"
+              className="flex flex-col gap-3 rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-sm font-semibold text-slate-900 tabular-nums">
+                  {selectedVisibleIds.length}{' '}
+                  {selectedVisibleIds.length === 1
+                    ? 'despesa selecionada'
+                    : 'despesas selecionadas'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  disabled={batchBusy}
+                  className="text-xs font-medium text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline disabled:opacity-50"
+                >
+                  Limpar seleção
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBatchTargetStatus('paid')}
+                  disabled={batchBusy}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Marcar como Pago</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchTargetStatus('pending')}
+                  disabled={batchBusy}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Marcar como Pendente</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchTargetStatus('overdue')}
+                  disabled={batchBusy}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-900 transition-colors hover:bg-red-100 disabled:opacity-50"
+                >
+                  <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Marcar como Atrasado</span>
+                </button>
+              </div>
+            </section>
+          ) : null}
+
+          <div
+            className={`rounded-xl border border-slate-200 bg-white transition-opacity ${
+              loadingList ? 'opacity-70' : 'opacity-100'
+            }`}
+          >
+            <div className="hidden md:block">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600">
+                    <th className="w-10 rounded-tl-xl px-4 py-3">
+                      <input
+                        ref={selectAllCheckboxRef}
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        onChange={toggleSelectAll}
+                        aria-label="Selecionar todas as despesas visíveis"
+                        className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                      />
+                    </th>
+                    <th className="px-4 py-3">Data</th>
+                    <th className="px-4 py-3">Descrição</th>
+                    <th className="px-4 py-3">Categoria</th>
+                    <th className="px-4 py-3">Responsável</th>
+                    <th className="px-4 py-3">Conta</th>
+                    <th className="px-4 py-3">Situação</th>
+                    <th className="px-4 py-3 text-right">Valor</th>
+                    <th className="rounded-tr-xl px-4 py-3 text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {expenses.map((expense, index) => {
+                    const formattedDescription = formatExpenseDescription(
+                      expense.description,
+                      expense.installmentNumber,
+                      expense.installmentCount,
+                      { includeInstallmentSuffix: false }
+                    );
+                    const isInstallment =
+                      Boolean(expense.installmentGroupId) &&
+                      typeof expense.installmentNumber === 'number' &&
+                      typeof expense.installmentCount === 'number';
+                    const isRecurring = Boolean(expense.recurringExpenseId);
+                    const isSelected = selectedVisibleIdSet.has(expense.id);
+                    const desktopMenuKey = `desktop-${expense.id}`;
+
+                    return (
+                      <tr
+                        key={expense.id}
+                        className={`transition-colors ${
+                          isSelected ? 'bg-slate-50' : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="px-4 py-3.5">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectOne(expense.id)}
+                            aria-label={`Selecionar despesa ${formattedDescription}`}
+                            className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                          />
+                        </td>
+                        <td className="px-4 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                          {formatCivilDateBR(expense.date)}
+                        </td>
+                        <td className="px-4 py-3.5 font-medium text-slate-900">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>{formattedDescription}</span>
+                            {isInstallment ? (
+                              <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums">
+                                {expense.installmentNumber}/{expense.installmentCount}
+                              </span>
+                            ) : null}
+                            {isRecurring ? (
+                              <span className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50/70 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
+                                <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
+                                <span>Recorrente</span>
+                              </span>
+                            ) : null}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 text-slate-700">{expense.categoryName}</td>
+                        <td className="px-4 py-3.5 text-slate-700">{expense.personName}</td>
+                        <td className="px-4 py-3.5 text-slate-600">
+                          {expense.bankAccountName ? (
+                            <span>
+                              {expense.bankAccountName}
+                              {expense.bankAccountArchived ? ' (arquivada)' : ''}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <PaymentStatusBadgeMenu
+                            expense={expense}
+                            isOpen={openStatusMenuKey === desktopMenuKey}
+                            isUpdating={updatingStatusId === expense.id}
+                            openUpward={
+                              index >= expenses.length - 2 && expenses.length > 2
+                            }
+                            align="left"
+                            onToggle={() =>
+                              setOpenStatusMenuKey((prev) =>
+                                prev === desktopMenuKey ? null : desktopMenuKey
+                              )
+                            }
+                            onClose={() => setOpenStatusMenuKey(null)}
+                            onSelectStatus={handleInlineStatusChange}
+                          />
+                        </td>
+                        <td className="px-4 py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                          {formatCentsToBRL(expense.amountCents)}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEdit(expense)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Editar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openDelete(expense)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:border-red-200 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Excluir</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="md:hidden">
+              <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
+                <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAll}
+                    aria-label="Selecionar todas as despesas visíveis"
+                    className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                  />
+                  <span>Selecionar todas ({expenses.length})</span>
+                </label>
+                {selectedVisibleIds.length > 0 ? (
+                  <span className="text-xs font-medium text-slate-600 tabular-nums">
+                    {selectedVisibleIds.length} marcadas
+                  </span>
+                ) : null}
+              </div>
+
+              <ul className="divide-y divide-slate-100">
+                {expenses.map((expense, index) => {
                   const formattedDescription = formatExpenseDescription(
                     expense.description,
                     expense.installmentNumber,
@@ -1033,148 +1617,109 @@ export function ExpensesClient({
                     typeof expense.installmentNumber === 'number' &&
                     typeof expense.installmentCount === 'number';
                   const isRecurring = Boolean(expense.recurringExpenseId);
+                  const isSelected = selectedVisibleIdSet.has(expense.id);
+                  const mobileMenuKey = `mobile-${expense.id}`;
 
                   return (
-                    <tr key={expense.id} className="transition-colors hover:bg-slate-50/70">
-                      <td className="px-5 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                        {formatCivilDateBR(expense.date)}
-                      </td>
-                      <td className="px-5 py-3.5 font-medium text-slate-900">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span>{formattedDescription}</span>
-                          {isInstallment ? (
-                            <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums">
-                              {expense.installmentNumber}/{expense.installmentCount}
-                            </span>
-                          ) : null}
-                          {isRecurring ? (
-                            <span className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50/70 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
-                              <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
-                              <span>Recorrente</span>
-                            </span>
-                          ) : null}
+                    <li
+                      key={expense.id}
+                      className={`space-y-3 p-4 transition-colors ${
+                        isSelected ? 'bg-slate-50' : ''
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-start gap-3">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectOne(expense.id)}
+                            aria-label={`Selecionar despesa ${formattedDescription}`}
+                            className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 accent-slate-900"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-medium text-slate-900">
+                                {formattedDescription}
+                              </p>
+                              {isInstallment ? (
+                                <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums">
+                                  {expense.installmentNumber}/{expense.installmentCount}
+                                </span>
+                              ) : null}
+                              {isRecurring ? (
+                                <span className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50/70 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
+                                  <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
+                                  <span>Recorrente</span>
+                                </span>
+                              ) : null}
+                            </div>
+                            <p className="mt-1 text-xs text-slate-600">
+                              <span className="font-mono tabular-nums">
+                                {formatCivilDateBR(expense.date)}
+                              </span>
+                              <span aria-hidden="true"> · </span>
+                              <span>{expense.categoryName}</span>
+                              <span aria-hidden="true"> · </span>
+                              <span>{expense.personName}</span>
+                              {expense.bankAccountName ? (
+                                <>
+                                  <span aria-hidden="true"> · </span>
+                                  <span>
+                                    {expense.bankAccountName}
+                                    {expense.bankAccountArchived ? ' (arquivada)' : ''}
+                                  </span>
+                                </>
+                              ) : null}
+                            </p>
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <PaymentStatusBadgeMenu
+                                expense={expense}
+                                isOpen={openStatusMenuKey === mobileMenuKey}
+                                isUpdating={updatingStatusId === expense.id}
+                                openUpward={
+                                  index >= expenses.length - 1 && expenses.length > 2
+                                }
+                                align="left"
+                                onToggle={() =>
+                                  setOpenStatusMenuKey((prev) =>
+                                    prev === mobileMenuKey ? null : mobileMenuKey
+                                  )
+                                }
+                                onClose={() => setOpenStatusMenuKey(null)}
+                                onSelectStatus={handleInlineStatusChange}
+                              />
+                            </div>
+                          </div>
                         </div>
-                      </td>
-                      <td className="px-5 py-3.5 text-slate-700">{expense.categoryName}</td>
-                      <td className="px-5 py-3.5 text-slate-700">{expense.personName}</td>
-                      <td className="px-5 py-3.5 text-slate-600">
-                        {expense.bankAccountName ? (
-                          <span>
-                            {expense.bankAccountName}
-                            {expense.bankAccountArchived ? ' (arquivada)' : ''}
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td className="px-5 py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
-                        {formatCentsToBRL(expense.amountCents)}
-                      </td>
-                      <td className="px-5 py-3.5">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(expense)}
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                            <span>Editar</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openDelete(expense)}
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:border-red-200 hover:bg-red-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Excluir</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                        <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                          {formatCentsToBRL(expense.amountCents)}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(expense)}
+                          className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openDelete(expense)}
+                          className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Excluir</span>
+                        </button>
+                      </div>
+                    </li>
                   );
                 })}
-              </tbody>
-            </table>
+              </ul>
+            </div>
           </div>
-
-          <ul className="divide-y divide-slate-100 md:hidden">
-            {expenses.map((expense) => {
-              const formattedDescription = formatExpenseDescription(
-                expense.description,
-                expense.installmentNumber,
-                expense.installmentCount,
-                { includeInstallmentSuffix: false }
-              );
-              const isInstallment =
-                Boolean(expense.installmentGroupId) &&
-                typeof expense.installmentNumber === 'number' &&
-                typeof expense.installmentCount === 'number';
-              const isRecurring = Boolean(expense.recurringExpenseId);
-
-              return (
-                <li key={expense.id} className="space-y-3 p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-medium text-slate-900">{formattedDescription}</p>
-                        {isInstallment ? (
-                          <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums">
-                            {expense.installmentNumber}/{expense.installmentCount}
-                          </span>
-                        ) : null}
-                        {isRecurring ? (
-                          <span className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50/70 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
-                            <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
-                            <span>Recorrente</span>
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="mt-1 text-xs text-slate-600">
-                        <span className="font-mono tabular-nums">
-                          {formatCivilDateBR(expense.date)}
-                        </span>
-                        <span aria-hidden="true"> · </span>
-                        <span>{expense.categoryName}</span>
-                        <span aria-hidden="true"> · </span>
-                        <span>{expense.personName}</span>
-                        {expense.bankAccountName ? (
-                          <>
-                            <span aria-hidden="true"> · </span>
-                            <span>
-                              {expense.bankAccountName}
-                              {expense.bankAccountArchived ? ' (arquivada)' : ''}
-                            </span>
-                          </>
-                        ) : null}
-                      </p>
-                    </div>
-                    <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                      {formatCentsToBRL(expense.amountCents)}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(expense)}
-                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      <span>Editar</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openDelete(expense)}
-                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Excluir</span>
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
         </div>
       )}
 
@@ -1483,6 +2028,61 @@ export function ExpensesClient({
             </div>
           ) : null}
 
+          {editing || entryType === 'single' ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="expense-payment-status"
+                  className="block text-sm font-medium text-slate-800"
+                >
+                  Situação
+                </label>
+                <select
+                  id="expense-payment-status"
+                  value={paymentStatus}
+                  disabled={saving}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as PaymentStatus;
+                    setPaymentStatus(nextStatus);
+                    setPaidDateTextError(null);
+                    if (nextStatus === 'paid') {
+                      if (!paidDate) {
+                        setPaidDate(getTodayCivilDate());
+                      }
+                    } else {
+                      setPaidDate('');
+                    }
+                  }}
+                  className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
+                >
+                  {PAYMENT_STATUS_VALUES.map((status) => (
+                    <option key={status} value={status}>
+                      {PAYMENT_STATUS_LABELS[status]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {paymentStatus === 'paid' ? (
+                <DatePickerInput
+                  key={`expense-paid-date-${editing?.id ?? 'new'}-${formSessionId}`}
+                  id="expense-paid-date"
+                  label="Data do pagamento"
+                  value={paidDate}
+                  onChange={(iso) => {
+                    setPaidDate(iso);
+                    setPaidDateTextError(null);
+                  }}
+                  onTextValidityChange={setPaidDateTextError}
+                  clearable={Boolean(editing && editing.paymentStatus === 'paid' && !editing.paidAt)}
+                  variant="form"
+                  popoverAlign="right"
+                  disabled={saving}
+                />
+              ) : null}
+            </div>
+          ) : null}
+
           <ExpenseClassificationFields
             idPrefix="expense"
             categories={localCategories}
@@ -1644,6 +2244,53 @@ export function ExpensesClient({
                 className="min-h-[40px] rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-60"
               >
                 {deleteBusy ? 'Excluindo...' : 'Confirmar exclusão'}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={Boolean(batchTargetStatus)}
+        onClose={() => !batchBusy && setBatchTargetStatus(null)}
+        title="Alterar situação em lote"
+        size="sm"
+      >
+        {batchTargetStatus ? (
+          <div className="space-y-4">
+            <p className="text-sm leading-relaxed text-slate-700">
+              Confirmar a alteração de{' '}
+              <strong className="font-mono tabular-nums">
+                {selectedVisibleIds.length}
+              </strong>{' '}
+              {selectedVisibleIds.length === 1
+                ? 'despesa selecionada'
+                : 'despesas selecionadas'}{' '}
+              para <strong>{PAYMENT_STATUS_LABELS[batchTargetStatus]}</strong>?
+            </p>
+            <p className="text-xs leading-relaxed text-slate-600">
+              {batchTargetStatus === 'paid'
+                ? `A data de pagamento será definida como hoje (${formatCivilDateBR(
+                    getTodayCivilDate()
+                  )}).`
+                : 'Eventual data de pagamento preenchida nessas despesas será removida.'}
+            </p>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setBatchTargetStatus(null)}
+                disabled={batchBusy}
+                className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmBatchStatus}
+                disabled={batchBusy}
+                className="min-h-[40px] rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
+              >
+                {batchBusy ? 'Atualizando...' : 'Confirmar'}
               </button>
             </div>
           </div>

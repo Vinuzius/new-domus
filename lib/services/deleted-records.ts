@@ -1,5 +1,6 @@
 import type { DomusDatabase } from '@/db';
 import { deletedRecords, type NewDeletedRecordRow } from '@/db/schema';
+import type { PaymentStatus } from '@/lib/domain/payment-status';
 import type { ExpenseDeleteScope } from '@/lib/domain/schemas';
 
 export type DeletedEntityType = 'expense' | 'recurring_expense';
@@ -22,6 +23,8 @@ export interface DeletedExpenseSnapshot {
   installmentNumber: number | null;
   installmentCount: number | null;
   recurringExpenseId: string | null;
+  paymentStatus: PaymentStatus;
+  paidAt: string | null;
   createdAt: Date | string;
   updatedAt: Date | string;
 }
@@ -55,6 +58,8 @@ export interface DeletedExpensePayload {
     installmentNumber: number | null;
     installmentCount: number | null;
     recurringExpenseId: string | null;
+    paymentStatus: PaymentStatus;
+    paidAt: string | null;
     createdAt: string;
     updatedAt: string;
   };
@@ -115,6 +120,8 @@ export function buildDeletedExpensePayload(
       installmentNumber: expense.installmentNumber ?? null,
       installmentCount: expense.installmentCount ?? null,
       recurringExpenseId: expense.recurringExpenseId ?? null,
+      paymentStatus: expense.paymentStatus,
+      paidAt: expense.paidAt ?? null,
       createdAt: serializeTimestamp(expense.createdAt),
       updatedAt: serializeTimestamp(expense.updatedAt),
     },

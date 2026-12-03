@@ -10,6 +10,18 @@ import {
 } from '@/lib/domain/dates';
 import { buildInstallmentAmounts } from '@/lib/domain/money';
 import {
+  batchExpensePaymentStatusSchema,
+  createEmptyPaymentStatusSummary,
+  DEFAULT_PAYMENT_STATUS,
+  isPaymentStatus,
+  PAYMENT_STATUS_LABELS,
+  PAYMENT_STATUS_VALUES,
+  resolvePaymentStatusFields,
+  summarizeExpensesByPaymentStatus,
+  type PaymentStatus,
+  type PaymentStatusSummaryMap,
+} from '@/lib/domain/payment-status';
+import {
   archiveDeletedRecords,
   buildDeletedExpensePayload,
 } from './deleted-records';
@@ -22,7 +34,6 @@ import {
   installmentExpenseInputSchema,
   yearMonthSchema,
   type ExpenseDeleteScope,
-  type ExpenseInput,
   type ExpenseSortOption,
 } from '@/lib/domain/schemas';
 import { ServiceError, translateDbError } from './errors';
@@ -44,6 +55,8 @@ export interface ExpenseListItem {
   installmentNumber?: number | null;
   installmentCount?: number | null;
   recurringExpenseId?: string | null;
+  paymentStatus: PaymentStatus;
+  paidAt: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -52,6 +65,7 @@ export interface ExpenseFilteredResult {
   items: ExpenseListItem[];
   filteredTotalCents: number;
   filteredCount: number;
+  statusSummary: PaymentStatusSummaryMap;
 }
 
 export interface MonthlyCategoryBreakdownItem {
@@ -83,6 +97,7 @@ export interface MonthlySummaryRawData {
     totalCents: number;
     expenseCount: number;
   }>;
+  byPaymentStatus?: PaymentStatusSummaryMap;
   recentExpenses: ExpenseListItem[];
 }
 
@@ -98,6 +113,7 @@ export interface MonthlySummaryResult {
   averageCents: number;
   largestExpense: MonthlyLargestExpense | null;
   byCategory: MonthlyCategoryBreakdownItem[];
+  byPaymentStatus: PaymentStatusSummaryMap;
   recentExpenses: ExpenseListItem[];
 }
 
@@ -130,6 +146,20 @@ export function buildMonthlySummary(
           : 0,
     }));
 
+  const byPaymentStatus = createEmptyPaymentStatusSummary();
+  if (raw.byPaymentStatus) {
+    for (const status of PAYMENT_STATUS_VALUES) {
+      const bucket = raw.byPaymentStatus[status];
+      if (bucket) {
+        byPaymentStatus[status] = {
+          status,
+          count: Math.max(0, Math.trunc(bucket.count)),
+          totalCents: Math.max(0, Math.trunc(bucket.totalCents)),
+        };
+      }
+    }
+  }
+
   const rangeLabel = formatCycleRangeLabel(startDate, endDate);
   const periodLabel =
     cycleStartDay === 1 ? formatYearMonthLabelPTBR(yearMonth) : rangeLabel;
@@ -146,6 +176,7 @@ export function buildMonthlySummary(
     averageCents,
     largestExpense: raw.largestExpense,
     byCategory,
+    byPaymentStatus,
     recentExpenses: raw.recentExpenses,
   };
 }
@@ -157,10 +188,22 @@ export interface NormalizedExpenseFilters {
   categoryId?: string;
   personId?: string;
   bankAccountId?: string;
+  paymentStatus?: PaymentStatus;
   sort: ExpenseSortOption;
 }
 
-export interface InstallmentInsertRow extends ExpenseInput {
+export interface ExpensePersistenceData {
+  description: string;
+  amountCents: number;
+  date: string;
+  categoryId: string;
+  personId: string;
+  bankAccountId: string | null;
+  paymentStatus: PaymentStatus;
+  paidAt: string | null;
+}
+
+export interface InstallmentInsertRow extends ExpensePersistenceData {
   installmentGroupId: string;
   installmentNumber: number;
   installmentCount: number;
@@ -181,13 +224,20 @@ export interface ExpenseRepository {
     installmentNumber?: number | null;
     installmentCount?: number | null;
     recurringExpenseId?: string | null;
+    paymentStatus?: PaymentStatus;
+    paidAt?: string | null;
   } | null>;
   categoryExists(id: string): Promise<boolean>;
   personExists(id: string): Promise<boolean>;
   findBankAccount(id: string): Promise<{ id: string; archived: boolean } | null>;
-  insert(data: ExpenseInput): Promise<string>;
+  insert(data: ExpensePersistenceData): Promise<string>;
   insertInstallments?(rows: InstallmentInsertRow[]): Promise<string[]>;
-  update(id: string, data: ExpenseInput): Promise<boolean>;
+  update(id: string, data: ExpensePersistenceData): Promise<boolean>;
+  updatePaymentStatusBatch?(
+    ids: string[],
+    paymentStatus: PaymentStatus,
+    paidAt: string | null
+  ): Promise<number>;
   deleteById(id: string): Promise<boolean>;
   deleteByGroupFrom?(groupId: string, fromInstallmentNumber: number): Promise<number>;
   deleteByGroup?(groupId: string): Promise<number>;
@@ -234,6 +284,8 @@ export function buildExpensesCsv(items: ExpenseListItem[]): string {
     'Conta',
     'Parcela',
     'Recorrente',
+    'Situação',
+    'Data de pagamento',
   ].join(';');
 
   const lines = items.map((item) => {
@@ -245,6 +297,11 @@ export function buildExpensesCsv(items: ExpenseListItem[]): string {
         : '';
 
     const recurringLabel = item.recurringExpenseId ? 'Sim' : 'Não';
+    const status = isPaymentStatus(item.paymentStatus)
+      ? item.paymentStatus
+      : DEFAULT_PAYMENT_STATUS;
+    const statusLabel = PAYMENT_STATUS_LABELS[status];
+    const paidAtLabel = item.paidAt ? formatCivilDateBR(item.paidAt) : '';
 
     return [
       escapeCsvField(formatCivilDateBR(item.date)),
@@ -255,6 +312,8 @@ export function buildExpensesCsv(items: ExpenseListItem[]): string {
       formatCsvTextField(item.bankAccountName ?? ''),
       escapeCsvField(installmentLabel),
       escapeCsvField(recurringLabel),
+      escapeCsvField(statusLabel),
+      escapeCsvField(paidAtLabel),
     ].join(';');
   });
 
@@ -264,7 +323,7 @@ export function buildExpensesCsv(items: ExpenseListItem[]): string {
 type DrizzleTx = Parameters<Parameters<DomusDatabase['transaction']>[0]>[0];
 
 async function selectExpensesForArchive(tx: DrizzleTx, condition: SQL) {
-  return tx
+  const rows = await tx
     .select({
       id: expenses.id,
       description: expenses.description,
@@ -280,6 +339,8 @@ async function selectExpensesForArchive(tx: DrizzleTx, condition: SQL) {
       installmentNumber: expenses.installmentNumber,
       installmentCount: expenses.installmentCount,
       recurringExpenseId: expenses.recurringExpenseId,
+      paymentStatus: expenses.paymentStatus,
+      paidAt: expenses.paidAt,
       createdAt: expenses.createdAt,
       updatedAt: expenses.updatedAt,
     })
@@ -289,6 +350,14 @@ async function selectExpensesForArchive(tx: DrizzleTx, condition: SQL) {
     .leftJoin(bankAccounts, eq(expenses.bankAccountId, bankAccounts.id))
     .where(condition)
     .orderBy(asc(expenses.date), asc(expenses.installmentNumber), asc(expenses.createdAt));
+
+  return rows.map((row) => ({
+    ...row,
+    paymentStatus: isPaymentStatus(row.paymentStatus)
+      ? row.paymentStatus
+      : DEFAULT_PAYMENT_STATUS,
+    paidAt: row.paidAt ?? null,
+  }));
 }
 
 async function deleteAndArchiveExpenses(
@@ -372,6 +441,9 @@ const drizzleExpenseRepo: ExpenseRepository = {
     if (filters.bankAccountId) {
       conditions.push(eq(expenses.bankAccountId, filters.bankAccountId));
     }
+    if (filters.paymentStatus) {
+      conditions.push(eq(expenses.paymentStatus, filters.paymentStatus));
+    }
 
     const baseQuery = db
       .select({
@@ -390,6 +462,8 @@ const drizzleExpenseRepo: ExpenseRepository = {
         installmentNumber: expenses.installmentNumber,
         installmentCount: expenses.installmentCount,
         recurringExpenseId: expenses.recurringExpenseId,
+        paymentStatus: expenses.paymentStatus,
+        paidAt: expenses.paidAt,
         createdAt: expenses.createdAt,
         updatedAt: expenses.updatedAt,
       })
@@ -406,6 +480,10 @@ const drizzleExpenseRepo: ExpenseRepository = {
       ...row,
       bankAccountName: row.bankAccountName ?? null,
       bankAccountArchived: Boolean(row.bankAccountArchived),
+      paymentStatus: isPaymentStatus(row.paymentStatus)
+        ? row.paymentStatus
+        : DEFAULT_PAYMENT_STATUS,
+      paidAt: row.paidAt ?? null,
     }));
   },
 
@@ -416,77 +494,101 @@ const drizzleExpenseRepo: ExpenseRepository = {
       lte(expenses.date, endDate)
     );
 
-    const [totalsRows, largestRows, categoryRows, recentRows] = await Promise.all([
-      db
-        .select({
-          totalCents: sql<number>`coalesce(sum(${expenses.amountCents}), 0)::bigint`,
-          expenseCount: count(expenses.id),
-        })
-        .from(expenses)
-        .where(periodCondition),
+    const [totalsRows, largestRows, categoryRows, statusRows, recentRows] =
+      await Promise.all([
+        db
+          .select({
+            totalCents: sql<number>`coalesce(sum(${expenses.amountCents}), 0)::bigint`,
+            expenseCount: count(expenses.id),
+          })
+          .from(expenses)
+          .where(periodCondition),
 
-      db
-        .select({
-          id: expenses.id,
-          description: expenses.description,
-          amountCents: expenses.amountCents,
-          date: expenses.date,
-          categoryName: categories.name,
-          personName: people.name,
-          installmentNumber: expenses.installmentNumber,
-          installmentCount: expenses.installmentCount,
-        })
-        .from(expenses)
-        .innerJoin(categories, eq(expenses.categoryId, categories.id))
-        .innerJoin(people, eq(expenses.personId, people.id))
-        .where(periodCondition)
-        .orderBy(desc(expenses.amountCents), desc(expenses.date), desc(expenses.createdAt))
-        .limit(1),
+        db
+          .select({
+            id: expenses.id,
+            description: expenses.description,
+            amountCents: expenses.amountCents,
+            date: expenses.date,
+            categoryName: categories.name,
+            personName: people.name,
+            installmentNumber: expenses.installmentNumber,
+            installmentCount: expenses.installmentCount,
+          })
+          .from(expenses)
+          .innerJoin(categories, eq(expenses.categoryId, categories.id))
+          .innerJoin(people, eq(expenses.personId, people.id))
+          .where(periodCondition)
+          .orderBy(desc(expenses.amountCents), desc(expenses.date), desc(expenses.createdAt))
+          .limit(1),
 
-      db
-        .select({
-          categoryId: categories.id,
-          categoryName: categories.name,
-          totalCents: sql<number>`coalesce(sum(${expenses.amountCents}), 0)::bigint`,
-          expenseCount: count(expenses.id),
-        })
-        .from(expenses)
-        .innerJoin(categories, eq(expenses.categoryId, categories.id))
-        .where(periodCondition)
-        .groupBy(categories.id, categories.name)
-        .orderBy(
-          desc(sql`coalesce(sum(${expenses.amountCents}), 0)`),
-          asc(categories.name)
-        ),
+        db
+          .select({
+            categoryId: categories.id,
+            categoryName: categories.name,
+            totalCents: sql<number>`coalesce(sum(${expenses.amountCents}), 0)::bigint`,
+            expenseCount: count(expenses.id),
+          })
+          .from(expenses)
+          .innerJoin(categories, eq(expenses.categoryId, categories.id))
+          .where(periodCondition)
+          .groupBy(categories.id, categories.name)
+          .orderBy(
+            desc(sql`coalesce(sum(${expenses.amountCents}), 0)`),
+            asc(categories.name)
+          ),
 
-      db
-        .select({
-          id: expenses.id,
-          description: expenses.description,
-          amountCents: expenses.amountCents,
-          date: expenses.date,
-          categoryId: expenses.categoryId,
-          categoryName: categories.name,
-          personId: expenses.personId,
-          personName: people.name,
-          bankAccountId: expenses.bankAccountId,
-          bankAccountName: bankAccounts.name,
-          bankAccountArchived: bankAccounts.archived,
-          installmentGroupId: expenses.installmentGroupId,
-          installmentNumber: expenses.installmentNumber,
-          installmentCount: expenses.installmentCount,
-          recurringExpenseId: expenses.recurringExpenseId,
-          createdAt: expenses.createdAt,
-          updatedAt: expenses.updatedAt,
-        })
-        .from(expenses)
-        .innerJoin(categories, eq(expenses.categoryId, categories.id))
-        .innerJoin(people, eq(expenses.personId, people.id))
-        .leftJoin(bankAccounts, eq(expenses.bankAccountId, bankAccounts.id))
-        .where(periodCondition)
-        .orderBy(desc(expenses.date), desc(expenses.createdAt))
-        .limit(recentLimit),
-    ]);
+        db
+          .select({
+            paymentStatus: expenses.paymentStatus,
+            totalCents: sql<number>`coalesce(sum(${expenses.amountCents}), 0)::bigint`,
+            expenseCount: count(expenses.id),
+          })
+          .from(expenses)
+          .where(periodCondition)
+          .groupBy(expenses.paymentStatus),
+
+        db
+          .select({
+            id: expenses.id,
+            description: expenses.description,
+            amountCents: expenses.amountCents,
+            date: expenses.date,
+            categoryId: expenses.categoryId,
+            categoryName: categories.name,
+            personId: expenses.personId,
+            personName: people.name,
+            bankAccountId: expenses.bankAccountId,
+            bankAccountName: bankAccounts.name,
+            bankAccountArchived: bankAccounts.archived,
+            installmentGroupId: expenses.installmentGroupId,
+            installmentNumber: expenses.installmentNumber,
+            installmentCount: expenses.installmentCount,
+            recurringExpenseId: expenses.recurringExpenseId,
+            paymentStatus: expenses.paymentStatus,
+            paidAt: expenses.paidAt,
+            createdAt: expenses.createdAt,
+            updatedAt: expenses.updatedAt,
+          })
+          .from(expenses)
+          .innerJoin(categories, eq(expenses.categoryId, categories.id))
+          .innerJoin(people, eq(expenses.personId, people.id))
+          .leftJoin(bankAccounts, eq(expenses.bankAccountId, bankAccounts.id))
+          .where(periodCondition)
+          .orderBy(desc(expenses.date), desc(expenses.createdAt))
+          .limit(recentLimit),
+      ]);
+
+    const byPaymentStatus = createEmptyPaymentStatusSummary();
+    for (const row of statusRows) {
+      if (isPaymentStatus(row.paymentStatus)) {
+        byPaymentStatus[row.paymentStatus] = {
+          status: row.paymentStatus,
+          count: Number(row.expenseCount ?? 0),
+          totalCents: Number(row.totalCents ?? 0),
+        };
+      }
+    }
 
     const totals = totalsRows[0];
     return {
@@ -499,10 +601,15 @@ const drizzleExpenseRepo: ExpenseRepository = {
         totalCents: Number(row.totalCents ?? 0),
         expenseCount: Number(row.expenseCount ?? 0),
       })),
+      byPaymentStatus,
       recentExpenses: recentRows.map((row) => ({
         ...row,
         bankAccountName: row.bankAccountName ?? null,
         bankAccountArchived: Boolean(row.bankAccountArchived),
+        paymentStatus: isPaymentStatus(row.paymentStatus)
+          ? row.paymentStatus
+          : DEFAULT_PAYMENT_STATUS,
+        paidAt: row.paidAt ?? null,
       })),
     };
   },
@@ -517,11 +624,21 @@ const drizzleExpenseRepo: ExpenseRepository = {
         installmentNumber: expenses.installmentNumber,
         installmentCount: expenses.installmentCount,
         recurringExpenseId: expenses.recurringExpenseId,
+        paymentStatus: expenses.paymentStatus,
+        paidAt: expenses.paidAt,
       })
       .from(expenses)
       .where(eq(expenses.id, id))
       .limit(1);
-    return row ?? null;
+
+    if (!row) return null;
+    return {
+      ...row,
+      paymentStatus: isPaymentStatus(row.paymentStatus)
+        ? row.paymentStatus
+        : DEFAULT_PAYMENT_STATUS,
+      paidAt: row.paidAt ?? null,
+    };
   },
 
   async categoryExists(id) {
@@ -565,6 +682,8 @@ const drizzleExpenseRepo: ExpenseRepository = {
         categoryId: data.categoryId,
         personId: data.personId,
         bankAccountId: data.bankAccountId ?? null,
+        paymentStatus: data.paymentStatus,
+        paidAt: data.paidAt,
       })
       .returning({ id: expenses.id });
     return created.id;
@@ -586,6 +705,8 @@ const drizzleExpenseRepo: ExpenseRepository = {
             installmentGroupId: row.installmentGroupId,
             installmentNumber: row.installmentNumber,
             installmentCount: row.installmentCount,
+            paymentStatus: row.paymentStatus,
+            paidAt: row.paidAt,
           }))
         )
         .returning({ id: expenses.id });
@@ -604,11 +725,38 @@ const drizzleExpenseRepo: ExpenseRepository = {
         categoryId: data.categoryId,
         personId: data.personId,
         bankAccountId: data.bankAccountId ?? null,
+        paymentStatus: data.paymentStatus,
+        paidAt: data.paidAt,
         updatedAt: new Date(),
       })
       .where(eq(expenses.id, id))
       .returning({ id: expenses.id });
     return updated.length > 0;
+  },
+
+  async updatePaymentStatusBatch(ids, paymentStatus, paidAt) {
+    const db = getDb();
+    return await db.transaction(async (tx) => {
+      const updated = await tx
+        .update(expenses)
+        .set({
+          paymentStatus,
+          paidAt,
+          updatedAt: new Date(),
+        })
+        .where(inArray(expenses.id, ids))
+        .returning({ id: expenses.id });
+
+      if (updated.length !== ids.length) {
+        throw new ServiceError(
+          'NOT_FOUND',
+          'Uma ou mais despesas selecionadas não foram encontradas.',
+          404
+        );
+      }
+
+      return updated.length;
+    });
   },
 
   async deleteById(id) {
@@ -734,10 +882,12 @@ export function createExpenseService(
           (acc, item) => acc + Math.trunc(item.amountCents),
           0
         );
+        const statusSummary = summarizeExpensesByPaymentStatus(items);
         return {
           items,
           filteredTotalCents,
           filteredCount: items.length,
+          statusSummary,
         };
       } catch (error) {
         console.error('Erro ao filtrar despesas:', error);
@@ -806,9 +956,26 @@ export function createExpenseService(
         );
       }
 
+      const resolvedStatus = resolvePaymentStatusFields({
+        status: parsed.data.paymentStatus ?? DEFAULT_PAYMENT_STATUS,
+        paidDate: parsed.data.paidDate,
+      });
+      if (!resolvedStatus.ok) {
+        throw new ServiceError('VALIDATION', resolvedStatus.error, 400);
+      }
+
       try {
         await validateRelationships(parsed.data);
-        const id = await repo.insert(parsed.data);
+        const id = await repo.insert({
+          description: parsed.data.description,
+          amountCents: parsed.data.amountCents,
+          date: parsed.data.date,
+          categoryId: parsed.data.categoryId,
+          personId: parsed.data.personId,
+          bankAccountId: parsed.data.bankAccountId ?? null,
+          paymentStatus: resolvedStatus.paymentStatus,
+          paidAt: resolvedStatus.paidAt,
+        });
         return { id };
       } catch (error) {
         console.error('Erro ao registrar despesa:', error);
@@ -862,6 +1029,8 @@ export function createExpenseService(
           categoryId: parsed.data.categoryId,
           personId: parsed.data.personId,
           bankAccountId: parsed.data.bankAccountId ?? null,
+          paymentStatus: DEFAULT_PAYMENT_STATUS,
+          paidAt: null,
           installmentGroupId: groupId,
           installmentNumber: parsed.data.startInstallment + index,
           installmentCount: parsed.data.installmentCount,
@@ -903,9 +1072,55 @@ export function createExpenseService(
           throw new ServiceError('NOT_FOUND', 'Despesa não encontrada.', 404);
         }
 
+        const currentStatus = existing.paymentStatus ?? DEFAULT_PAYMENT_STATUS;
+        const currentPaidAt = existing.paidAt ?? null;
+
+        let nextPaymentStatus: PaymentStatus = currentStatus;
+        let nextPaidAt: string | null = currentPaidAt;
+
+        if (parsed.data.paymentStatus === undefined) {
+          if (parsed.data.paidDate !== undefined && parsed.data.paidDate !== null) {
+            const resolved = resolvePaymentStatusFields({
+              status: currentStatus,
+              paidDate: parsed.data.paidDate,
+            });
+            if (!resolved.ok) {
+              throw new ServiceError('VALIDATION', resolved.error, 400);
+            }
+            nextPaymentStatus = resolved.paymentStatus;
+            nextPaidAt = resolved.paidAt;
+          }
+        } else if (
+          parsed.data.paymentStatus === 'paid' &&
+          parsed.data.paidDate === undefined &&
+          currentStatus === 'paid'
+        ) {
+          nextPaymentStatus = 'paid';
+          nextPaidAt = currentPaidAt;
+        } else {
+          const resolved = resolvePaymentStatusFields({
+            status: parsed.data.paymentStatus,
+            paidDate: parsed.data.paidDate,
+          });
+          if (!resolved.ok) {
+            throw new ServiceError('VALIDATION', resolved.error, 400);
+          }
+          nextPaymentStatus = resolved.paymentStatus;
+          nextPaidAt = resolved.paidAt;
+        }
+
         await validateRelationships(parsed.data, existing.bankAccountId);
 
-        const ok = await repo.update(idParsed.data, parsed.data);
+        const ok = await repo.update(idParsed.data, {
+          description: parsed.data.description,
+          amountCents: parsed.data.amountCents,
+          date: parsed.data.date,
+          categoryId: parsed.data.categoryId,
+          personId: parsed.data.personId,
+          bankAccountId: parsed.data.bankAccountId ?? null,
+          paymentStatus: nextPaymentStatus,
+          paidAt: nextPaidAt,
+        });
         if (!ok) {
           throw new ServiceError('NOT_FOUND', 'Despesa não encontrada.', 404);
         }
@@ -914,6 +1129,59 @@ export function createExpenseService(
       } catch (error) {
         console.error('Erro ao atualizar despesa:', error);
         throw translateDbError(error, 'Não foi possível atualizar a despesa.');
+      }
+    },
+
+    async updatePaymentStatusBatch(input: unknown): Promise<{
+      updatedCount: number;
+      paymentStatus: PaymentStatus;
+      paidAt: string | null;
+    }> {
+      const parsed = batchExpensePaymentStatusSchema.safeParse(input);
+      if (!parsed.success) {
+        throw new ServiceError(
+          'VALIDATION',
+          parsed.error.issues[0]?.message ??
+            'Dados inválidos para atualizar a situação das despesas.',
+          400
+        );
+      }
+
+      const resolved = resolvePaymentStatusFields({
+        status: parsed.data.status,
+        paidDate: parsed.data.paidDate,
+      });
+      if (!resolved.ok) {
+        throw new ServiceError('VALIDATION', resolved.error, 400);
+      }
+
+      const uniqueIds = Array.from(new Set(parsed.data.ids));
+
+      if (!repo.updatePaymentStatusBatch) {
+        throw new ServiceError(
+          'DATABASE',
+          'Operação em lote não suportada pelo repositório.',
+          500
+        );
+      }
+
+      try {
+        const updatedCount = await repo.updatePaymentStatusBatch(
+          uniqueIds,
+          resolved.paymentStatus,
+          resolved.paidAt
+        );
+        return {
+          updatedCount,
+          paymentStatus: resolved.paymentStatus,
+          paidAt: resolved.paidAt,
+        };
+      } catch (error) {
+        console.error('Erro ao atualizar situação das despesas:', error);
+        throw translateDbError(
+          error,
+          'Não foi possível atualizar a situação das despesas.'
+        );
       }
     },
 

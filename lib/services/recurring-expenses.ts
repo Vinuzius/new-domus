@@ -16,6 +16,7 @@ import {
   isValidCivilDate,
   listRecurringOccurrenceDates,
 } from '@/lib/domain/dates';
+import { DEFAULT_PAYMENT_STATUS } from '@/lib/domain/payment-status';
 import {
   idSchema,
   recurringExpenseActiveSchema,
@@ -476,6 +477,8 @@ const drizzleRecurringExpenseRepo: RecurringExpenseRepository = {
               personId: model.personId,
               bankAccountId: model.bankAccountId,
               recurringExpenseId: model.id,
+              paymentStatus: DEFAULT_PAYMENT_STATUS,
+              paidAt: null,
             }))
           )
           .onConflictDoNothing({

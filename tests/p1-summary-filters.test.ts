@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { ExpenseInput } from '@/lib/domain/schemas';
+import {
+  DEFAULT_PAYMENT_STATUS,
+  summarizeExpensesByPaymentStatus,
+  type PaymentStatus,
+} from '@/lib/domain/payment-status';
 import {
   buildMonthlySummary,
   createExpenseService,
   type ExpenseListItem,
+  type ExpensePersistenceData,
   type ExpenseRepository,
   type NormalizedExpenseFilters,
 } from '@/lib/services/expenses';
@@ -52,6 +57,7 @@ function createInMemoryExpenseRepo(seed: ExpenseListItem[]): {
       if (filters.categoryId && item.categoryId !== filters.categoryId) return false;
       if (filters.personId && item.personId !== filters.personId) return false;
       if (filters.bankAccountId && item.bankAccountId !== filters.bankAccountId) return false;
+      if (filters.paymentStatus && item.paymentStatus !== filters.paymentStatus) return false;
       return true;
     });
 
@@ -142,12 +148,20 @@ function createInMemoryExpenseRepo(seed: ExpenseListItem[]): {
             }
           : null,
         byCategory: Array.from(catMap.values()),
+        byPaymentStatus: summarizeExpensesByPaymentStatus(monthItems),
         recentExpenses,
       };
     },
     async findById(id) {
       const found = items.find((item) => item.id === id);
-      return found ? { id: found.id, bankAccountId: found.bankAccountId } : null;
+      return found
+        ? {
+            id: found.id,
+            bankAccountId: found.bankAccountId,
+            paymentStatus: found.paymentStatus,
+            paidAt: found.paidAt,
+          }
+        : null;
     },
     async categoryExists(id) {
       return Boolean(CATEGORY_NAMES[id]);
@@ -158,7 +172,7 @@ function createInMemoryExpenseRepo(seed: ExpenseListItem[]): {
     async findBankAccount(id) {
       return ACCOUNT_NAMES[id] ? { id, archived: false } : null;
     },
-    async insert(data: ExpenseInput) {
+    async insert(data: ExpensePersistenceData) {
       const id = `44444444-4444-4444-8444-4444444444${String(seq++).padStart(2, '0')}`;
       const now = new Date();
       items.push({
@@ -173,6 +187,8 @@ function createInMemoryExpenseRepo(seed: ExpenseListItem[]): {
         bankAccountId: data.bankAccountId ?? null,
         bankAccountName: data.bankAccountId ? ACCOUNT_NAMES[data.bankAccountId] ?? null : null,
         bankAccountArchived: false,
+        paymentStatus: data.paymentStatus,
+        paidAt: data.paidAt,
         createdAt: now,
         updatedAt: now,
       });
@@ -192,6 +208,8 @@ function createInMemoryExpenseRepo(seed: ExpenseListItem[]): {
         personName: PERSON_NAMES[data.personId] ?? 'Outro',
         bankAccountId: data.bankAccountId ?? null,
         bankAccountName: data.bankAccountId ? ACCOUNT_NAMES[data.bankAccountId] ?? null : null,
+        paymentStatus: data.paymentStatus,
+        paidAt: data.paidAt,
         updatedAt: new Date(),
       };
       return true;
@@ -215,7 +233,9 @@ function makeExpense(
   categoryId: string,
   personId: string,
   bankAccountId: string | null,
-  createdOffsetMs = 0
+  createdOffsetMs = 0,
+  paymentStatus: PaymentStatus = DEFAULT_PAYMENT_STATUS,
+  paidAt: string | null = null
 ): ExpenseListItem {
   const ts = new Date(1_700_000_000_000 + createdOffsetMs);
   return {
@@ -230,6 +250,8 @@ function makeExpense(
     bankAccountId,
     bankAccountName: bankAccountId ? ACCOUNT_NAMES[bankAccountId] : null,
     bankAccountArchived: false,
+    paymentStatus,
+    paidAt,
     createdAt: ts,
     updatedAt: ts,
   };

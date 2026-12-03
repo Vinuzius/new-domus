@@ -1156,6 +1156,8 @@ describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e 
         installmentNumber: number | null;
         installmentCount: number | null;
         recurringExpenseId: string | null;
+        paymentStatus: 'paid' | 'pending' | 'overdue';
+        paidAt: string | null;
         createdAt: Date;
         updatedAt: Date;
       }
@@ -1195,6 +1197,8 @@ describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e 
               installmentNumber: row.installmentNumber,
               installmentCount: row.installmentCount,
               recurringExpenseId: row.recurringExpenseId,
+              paymentStatus: row.paymentStatus,
+              paidAt: row.paidAt,
             }
           : null;
       },
@@ -1222,6 +1226,8 @@ describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e 
           installmentNumber: null,
           installmentCount: null,
           recurringExpenseId: null,
+          paymentStatus: data.paymentStatus,
+          paidAt: data.paidAt,
           createdAt: now,
           updatedAt: now,
         });
@@ -1244,6 +1250,8 @@ describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e 
             installmentNumber: item.installmentNumber,
             installmentCount: item.installmentCount,
             recurringExpenseId: null,
+            paymentStatus: item.paymentStatus,
+            paidAt: item.paidAt,
             createdAt: now,
             updatedAt: now,
           });
@@ -1506,7 +1514,7 @@ describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e 
     const emptyCsv = buildExpensesCsv([]);
     expect(emptyCsv.startsWith('\uFEFF')).toBe(true);
     expect(emptyCsv).toBe(
-      '\uFEFFData;Descrição;Valor;Categoria;Responsável;Conta;Parcela;Recorrente'
+      '\uFEFFData;Descrição;Valor;Categoria;Responsável;Conta;Parcela;Recorrente;Situação;Data de pagamento'
     );
 
     const sampleItems: ExpenseListItem[] = [
@@ -1526,6 +1534,8 @@ describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e 
         installmentNumber: 2,
         installmentCount: 3,
         recurringExpenseId: null,
+        paymentStatus: 'paid',
+        paidAt: '2026-11-29',
         createdAt: new Date('2026-11-28T10:00:00Z'),
         updatedAt: new Date('2026-11-28T10:00:00Z'),
       },
@@ -1545,6 +1555,8 @@ describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e 
         installmentNumber: null,
         installmentCount: null,
         recurringExpenseId: makeUuid(88),
+        paymentStatus: 'pending',
+        paidAt: null,
         createdAt: new Date('2026-11-05T10:00:00Z'),
         updatedAt: new Date('2026-11-05T10:00:00Z'),
       },
@@ -1564,6 +1576,8 @@ describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e 
         installmentNumber: null,
         installmentCount: null,
         recurringExpenseId: null,
+        paymentStatus: 'overdue',
+        paidAt: null,
         createdAt: new Date('2026-11-01T10:00:00Z'),
         updatedAt: new Date('2026-11-01T10:00:00Z'),
       },
@@ -1573,13 +1587,13 @@ describe('P2.2 — Registro de exclusões (deleted_records), exportação CSV e 
     expect(csv.startsWith('\uFEFF')).toBe(true);
     const lines = csv.slice(1).split('\r\n');
     expect(lines).toEqual([
-      'Data;Descrição;Valor;Categoria;Responsável;Conta;Parcela;Recorrente',
-      '28/11/2026;"Compra ""Notebook""; Loja X";118,22;Eletrônicos;Ana;Nubank;2/3;Não',
-      "05/11/2026;'=SUM(A1:A2);1250,00;'+Moradia;-Carlos;'@Conta;;Sim".replace(
+      'Data;Descrição;Valor;Categoria;Responsável;Conta;Parcela;Recorrente;Situação;Data de pagamento',
+      '28/11/2026;"Compra ""Notebook""; Loja X";118,22;Eletrônicos;Ana;Nubank;2/3;Não;Pago;29/11/2026',
+      "05/11/2026;'=SUM(A1:A2);1250,00;'+Moradia;-Carlos;'@Conta;;Sim;Pendente;".replace(
         ';-Carlos;',
         ";'-Carlos;"
       ),
-      '01/11/2026;Padaria;15,00;Alimentação;Eu;;;Não',
+      '01/11/2026;Padaria;15,00;Alimentação;Eu;;;Não;Atrasado;',
     ]);
   });
 

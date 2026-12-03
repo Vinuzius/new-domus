@@ -7,6 +7,11 @@ import {
   MIN_INSTALLMENT_COUNT,
   parseBRLInputToCents,
 } from './money';
+import {
+  optionalPaidDateSchema,
+  parsePaymentStatusFilterValue,
+  paymentStatusSchema,
+} from './payment-status';
 
 const uuidRegex =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -101,90 +106,116 @@ export const bankAccountInputSchema = z.object({
     .max(999_999_999, 'Valor acima do limite permitido.'),
 });
 
-export const expenseFormSchema = z.object({
-  description: z
-    .string()
-    .trim()
-    .min(2, 'A descrição deve ter pelo menos 2 caracteres.')
-    .max(140, 'A descrição pode ter no máximo 140 caracteres.'),
-  amount: z
-    .string()
-    .trim()
-    .min(1, 'Informe o valor da despesa.')
-    .transform((val, ctx) => {
-      const cents = parseBRLInputToCents(val);
-      if (cents === null || cents <= 0) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Informe um valor positivo válido em reais (ex.: 89,90).',
-        });
-        return z.NEVER;
-      }
-      return cents;
-    }),
-  date: z
-    .string()
-    .trim()
-    .refine(isValidCivilDate, 'Selecione uma data válida (AAAA-MM-DD).'),
-  categoryId: z
-    .string()
-    .trim()
-    .regex(uuidRegex, 'Selecione uma categoria válida.'),
-  personId: z
-    .string()
-    .trim()
-    .regex(uuidRegex, 'Selecione um responsável válido.'),
-  bankAccountId: z
-    .string()
-    .trim()
-    .optional()
-    .nullable()
-    .transform((val, ctx) => {
-      if (!val || val.length === 0) {
-        return null;
-      }
-      if (!uuidRegex.test(val)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Selecione uma conta bancária válida.',
-        });
-        return z.NEVER;
-      }
-      return val;
-    }),
-});
+export const expenseFormSchema = z
+  .object({
+    description: z
+      .string()
+      .trim()
+      .min(2, 'A descrição deve ter pelo menos 2 caracteres.')
+      .max(140, 'A descrição pode ter no máximo 140 caracteres.'),
+    amount: z
+      .string()
+      .trim()
+      .min(1, 'Informe o valor da despesa.')
+      .transform((val, ctx) => {
+        const cents = parseBRLInputToCents(val);
+        if (cents === null || cents <= 0) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Informe um valor positivo válido em reais (ex.: 89,90).',
+          });
+          return z.NEVER;
+        }
+        return cents;
+      }),
+    date: z
+      .string()
+      .trim()
+      .refine(isValidCivilDate, 'Selecione uma data válida (AAAA-MM-DD).'),
+    categoryId: z
+      .string()
+      .trim()
+      .regex(uuidRegex, 'Selecione uma categoria válida.'),
+    personId: z
+      .string()
+      .trim()
+      .regex(uuidRegex, 'Selecione um responsável válido.'),
+    bankAccountId: z
+      .string()
+      .trim()
+      .optional()
+      .nullable()
+      .transform((val, ctx) => {
+        if (!val || val.length === 0) {
+          return null;
+        }
+        if (!uuidRegex.test(val)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Selecione uma conta bancária válida.',
+          });
+          return z.NEVER;
+        }
+        return val;
+      }),
+    paymentStatus: paymentStatusSchema.optional(),
+    paidDate: optionalPaidDateSchema,
+  })
+  .superRefine((data, ctx) => {
+    if (data.paymentStatus && data.paymentStatus !== 'paid' && data.paidDate) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['paidDate'],
+        message:
+          'A data de pagamento só pode ser informada quando a situação for Pago.',
+      });
+    }
+  });
 
-export const expenseInputSchema = z.object({
-  description: z
-    .string()
-    .trim()
-    .min(2, 'A descrição deve ter pelo menos 2 caracteres.')
-    .max(140, 'A descrição pode ter no máximo 140 caracteres.'),
-  amountCents: z
-    .number()
-    .int('O valor da despesa deve ser um número inteiro em centavos.')
-    .positive('O valor da despesa deve ser maior que zero.')
-    .max(999_999_999, 'Valor acima do limite permitido.'),
-  date: z
-    .string()
-    .trim()
-    .refine(isValidCivilDate, 'Selecione uma data válida (AAAA-MM-DD).'),
-  categoryId: z
-    .string()
-    .trim()
-    .regex(uuidRegex, 'Selecione uma categoria válida.'),
-  personId: z
-    .string()
-    .trim()
-    .regex(uuidRegex, 'Selecione um responsável válido.'),
-  bankAccountId: z
-    .string()
-    .trim()
-    .regex(uuidRegex, 'Selecione uma conta bancária válida.')
-    .nullable()
-    .optional()
-    .transform((val) => val ?? null),
-});
+export const expenseInputSchema = z
+  .object({
+    description: z
+      .string()
+      .trim()
+      .min(2, 'A descrição deve ter pelo menos 2 caracteres.')
+      .max(140, 'A descrição pode ter no máximo 140 caracteres.'),
+    amountCents: z
+      .number()
+      .int('O valor da despesa deve ser um número inteiro em centavos.')
+      .positive('O valor da despesa deve ser maior que zero.')
+      .max(999_999_999, 'Valor acima do limite permitido.'),
+    date: z
+      .string()
+      .trim()
+      .refine(isValidCivilDate, 'Selecione uma data válida (AAAA-MM-DD).'),
+    categoryId: z
+      .string()
+      .trim()
+      .regex(uuidRegex, 'Selecione uma categoria válida.'),
+    personId: z
+      .string()
+      .trim()
+      .regex(uuidRegex, 'Selecione um responsável válido.'),
+    bankAccountId: z
+      .string()
+      .trim()
+      .regex(uuidRegex, 'Selecione uma conta bancária válida.')
+      .nullable()
+      .optional()
+      .transform((val) => val ?? null),
+    paymentStatus: paymentStatusSchema.optional(),
+    paidDate: optionalPaidDateSchema,
+  })
+  .superRefine((data, ctx) => {
+    if (data.paymentStatus && data.paymentStatus !== 'paid' && data.paidDate) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['paidDate'],
+        message:
+          'A data de pagamento só pode ser informada quando a situação for Pago.',
+      });
+    }
+  });
 
 export const yearMonthSchema = z
   .string()
@@ -253,6 +284,24 @@ export const expenseFilterSchema = z
         (val) => val === undefined || uuidRegex.test(val),
         'Filtro de conta bancária inválido.'
       ),
+    paymentStatus: z
+      .string()
+      .trim()
+      .optional()
+      .transform((val, ctx) => {
+        if (!val || val.length === 0) {
+          return undefined;
+        }
+        const parsedStatus = parsePaymentStatusFilterValue(val);
+        if (!parsedStatus) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Filtro de situação inválido.',
+          });
+          return z.NEVER;
+        }
+        return parsedStatus;
+      }),
     sort: z.enum(EXPENSE_SORT_VALUES).optional().default('date_desc'),
   })
   .refine(

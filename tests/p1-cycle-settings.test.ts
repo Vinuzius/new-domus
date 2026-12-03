@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { getCurrentFinancialCycle, getFinancialCycleRange } from '@/lib/domain/dates';
-import type { ExpenseInput } from '@/lib/domain/schemas';
+import { DEFAULT_PAYMENT_STATUS } from '@/lib/domain/payment-status';
 import {
   createExpenseService,
   type ExpenseListItem,
+  type ExpensePersistenceData,
   type ExpenseRepository,
   type NormalizedExpenseFilters,
 } from '@/lib/services/expenses';
@@ -138,7 +139,7 @@ function createInMemoryExpenseRepo(seed: ExpenseListItem[]): ExpenseRepository {
     async findBankAccount(id) {
       return id === ACC_NUBANK ? { id, archived: false } : null;
     },
-    async insert(data: ExpenseInput) {
+    async insert(data: ExpensePersistenceData) {
       const id = `44444444-4444-4444-8444-4444444444${String(seq++).padStart(2, '0')}`;
       const now = new Date();
       items.push({
@@ -153,6 +154,8 @@ function createInMemoryExpenseRepo(seed: ExpenseListItem[]): ExpenseRepository {
         bankAccountId: data.bankAccountId ?? null,
         bankAccountName: data.bankAccountId ? 'Nubank' : null,
         bankAccountArchived: false,
+        paymentStatus: data.paymentStatus,
+        paidAt: data.paidAt,
         createdAt: now,
         updatedAt: now,
       });
@@ -188,6 +191,8 @@ function makeExpense(
     bankAccountId: ACC_NUBANK,
     bankAccountName: 'Nubank',
     bankAccountArchived: false,
+    paymentStatus: DEFAULT_PAYMENT_STATUS,
+    paidAt: null,
     createdAt: ts,
     updatedAt: ts,
   };

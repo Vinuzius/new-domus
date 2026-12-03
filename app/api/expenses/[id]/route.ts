@@ -37,6 +37,8 @@ export async function PATCH(
       categoryId: parsed.data.categoryId,
       personId: parsed.data.personId,
       bankAccountId: parsed.data.bankAccountId,
+      paymentStatus: parsed.data.paymentStatus,
+      paidDate: parsed.data.paidDate,
     });
     return NextResponse.json({ ok: true, data: updated });
   } catch (error) {

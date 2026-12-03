@@ -122,6 +122,8 @@ export const expenses = pgTable(
       onDelete: 'set null',
       onUpdate: 'cascade',
     }),
+    paymentStatus: text('payment_status').notNull().default('pending'),
+    paidAt: date('paid_at', { mode: 'string' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -138,6 +140,14 @@ export const expenses = pgTable(
     check(
       'expenses_installments_check',
       sql`(${table.installmentGroupId} IS NULL AND ${table.installmentNumber} IS NULL AND ${table.installmentCount} IS NULL) OR (${table.installmentGroupId} IS NOT NULL AND ${table.installmentNumber} IS NOT NULL AND ${table.installmentCount} IS NOT NULL AND ${table.installmentCount} >= 2 AND ${table.installmentCount} <= 60 AND ${table.installmentNumber} >= 1 AND ${table.installmentNumber} <= ${table.installmentCount})`
+    ),
+    check(
+      'expenses_payment_status_check',
+      sql`${table.paymentStatus} IN ('paid', 'pending', 'overdue')`
+    ),
+    check(
+      'expenses_paid_at_check',
+      sql`${table.paidAt} IS NULL OR ${table.paymentStatus} = 'paid'`
     ),
   ]
 ).enableRLS();
