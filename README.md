@@ -166,7 +166,7 @@ Variáveis opcionais: `SMOKE_BASE_URL` (padrão `http://localhost:3000`) e `SMOK
 
 2. **Configurar `.env.local`:**
 
-   Preencha `DATABASE_URL`, `APP_ACCESS_PASSWORD` e `APP_SESSION_SECRET` (mínimo 32 caracteres).
+   Preencha `DATABASE_URL`, `APP_ACCESS_PASSWORD` e `APP_SESSION_SECRET` (mínimo 32 caracteres). Os comandos Drizzle carregam `DATABASE_URL` de `.env.local` (ou `.env`).
 
 3. **Aplicar migrações no PostgreSQL:**
 
